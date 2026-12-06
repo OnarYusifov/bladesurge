@@ -18,3 +18,11 @@ pub const PRESS_MARGIN: Duration = Duration::from_millis(100);
 pub const TOOLTIP: &str = "Bladesurge";
 /// The name of the mutex that makes sure that only one instance runs.
 pub const INSTANCE_MUTEX_NAME: &str = "Local\\Bladesurge.SingleInstance";
+/// The name of the Windows Hello key of the vault.
+pub const HELLO_KEY_NAME: &str = "Bladesurge";
+/// The name of the app folder in `%LOCALAPPDATA%`.
+pub const APP_DATA_DIR_NAME: &str = "Bladesurge";
+/// The name of the vault file in the app folder.
+pub const VAULT_FILE_NAME: &str = "vault.bsv";
+/// The name of the file of the vault self-test, in the temp folder of the system.
+pub const SELFTEST_FILE_NAME: &str = "bladesurge-selftest.bsv";
