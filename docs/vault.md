@@ -177,7 +177,7 @@ The rule for Onar: a Bladesurge prompt comes only directly after a click on LoL 
 | Package | `aes-gcm` 0.11 (RustCrypto) | NCC Group audited an earlier version (2020) with "no significant findings". ([aes-gcm]) |
 | Key | 32 bytes from HKDF-SHA256 (`hkdf` 0.13, `sha2` 0.11) | A reviewed key derivation ([RFC 5869]). |
 | Nonce | 96 bits from the OS random source (`getrandom` 0.4) for each write | Few writes, so a random nonce is safe. |
-| Associated data | The full header | A changed header fails the decryption. |
+| Associated data | All bytes before the nonce | A changed header or index fails the decryption. |
 
 The file format (version 1):
 
@@ -186,8 +186,13 @@ The file format (version 1):
 | Magic | 4 bytes | `BSV1` |
 | Key method | 1 byte | 1 = Windows Hello, 2 = PIN fallback |
 | Challenge or salt | 32 bytes | The random challenge (Windows Hello) or the Argon2id salt (fallback) |
+| Index length | 4 bytes | The size of the index in bytes (little-endian). The maximum is 64 KiB. |
+| Index | the index length | Plain text: an identifier and a name for each account. No key is necessary to read it. |
 | Nonce | 12 bytes | Random, new for each write |
-| Ciphertext and tag | the rest | The encrypted list of accounts and sessions |
+| Ciphertext | the rest, without the tag | The encrypted sessions of the accounts |
+| Tag | 16 bytes | The tag of AES-256-GCM, at the end of the file |
+
+The associated data is all bytes before the nonce. The HKDF salt is the challenge. The info text is `Bladesurge vault key v1`.
 
 - The app writes a temporary file, then renames it over the vault. A crash does not damage the vault.
 - The challenge stays the same for the life of the vault. A new challenge needs a new gesture.
