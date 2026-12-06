@@ -71,10 +71,25 @@ All decisions, with the date, the reason and the issue. **Default** means that C
 | The two crates (#7) | `bladesurge-core` has no UI, no Windows calls and no `unsafe` code. It reaches Windows, the files, the processes and the local API only through traits. `bladesurge` holds the UI and the Windows code | Tests of the vault, the session logic and the switch use fakes. They need no Riot Client and no real account. |
 | The size of the app (#7) | A program of about 10 MiB that uses about 41 to 57 MB of memory is acceptable | The values of the spike #4. Onar approved them with the plan. |
 
+## Onar decided (2026-12-06, the plan of #8 and the interview before the work)
+
+| Topic | Decision | Reason |
+|---|---|---|
+| The account names (#8) | The index of the vault file holds the account names in plain text. The sessions and the PUUID are encrypted | The popup must show the account rows before an unlock. A person who reads the file sees the names, but gets no session. The other option was an unlock each time the popup opens. |
+| The PIN fallback (#8) | The app has no PIN fallback now. The file format keeps a value for it | Windows Hello is proven. If Windows Hello is reset, Onar makes a new vault and signs in to each account again. |
+| The record format (#8) | `serde` with `postcard` encodes the index and the records | Rule 9: a widely used package, not custom parsing code. The app reads the index before an unlock, so a tested parser is safer there. |
+| The `windows` package (#8) | The Windows Hello code uses `windows` 0.62, the version of the GPUI tree | The program holds one version of the package. The spike used 0.101, which was not necessary. |
+| The merge of the PR of #8 | Onar runs the self-test with Windows Hello and tells the result. If it passes, Claude merges the PR | Onar gave this instruction for this PR in the interview. The rule that Onar merges all other PRs stays. |
+| A double click on the tray icon (#7) | No change now. Onar decides it with the design (#11) | The popup opens and closes immediately on a double click. This is a detail of the popup behaviour. |
+| The merge of the PR of #7 | Claude merged PR #21 | Onar did the checks by hand and gave the instruction for this PR. |
+
 ## Defaults (2026-12-06)
 
 | Topic | Default | Reason |
 |---|---|---|
+| The HKDF inputs (#8) | The input key is the Windows Hello signature. The salt is the 32-byte challenge of the vault. The info text is `Bladesurge vault key v1` | RFC 5869 recommends a salt and a text that names the use. A change of these values closes each vault that exists. A test holds the result. |
+| The index limit (#8) | The index of the vault file has a maximum size of 64 KiB | A damaged file cannot cause a large allocation before the unlock. |
+| The self-test (#8) | `cargo run -p bladesurge -- --vault-selftest` uses a temporary file and three gestures: make, write, read. The first run has one more gesture, because Windows Hello makes the key | The plan gave two gestures. The app does not keep the key between two operations, so each operation needs its own gesture. |
 | Milestones | M0 Foundations, M1 Switch core, M2 Tray app, M3 Daily use | The research comes first, because the session restore is not proven. |
 | Hard limit: the secrets of Onar | An agent reads only the key names of the Riot session file, never the values | The values give access to the account of Onar. |
 | Hard limit: live accounts | An agent does not stop Riot Client or a game, and does not switch the account, without an approval in the session | A match can be in progress. |
