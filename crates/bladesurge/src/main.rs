@@ -16,6 +16,7 @@ mod log;
 mod popup;
 mod single_instance;
 mod tray;
+mod vault_file;
 
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, AsyncApp, QuitMode};
