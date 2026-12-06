@@ -6,7 +6,7 @@ Bladesurge is a Cargo workspace with two crates.
 
 | Crate | Type | Content |
 |---|---|---|
-| `bladesurge-core` | Library | The logic: the vault format, the session logic and the sequence of an account switch (#8, #9, #10). Today it holds only the app name. |
+| `bladesurge-core` | Library | The logic. It holds the vault now: the file format, the cipher, the key derivation and the records (#8). The session logic and the sequence of an account switch come later (#9, #10). |
 | `bladesurge` | Program | The tray app: the tray icon, the popup and the Windows code. It uses the core. |
 
 ## The rule for the core
@@ -32,6 +32,10 @@ The app holds the real code behind these traits. Tests of the core use fakes. Th
 | `popup.rs` | The popup window, its place, and its open and close logic |
 | `log.rs` | The log lines to the standard error output |
 | `single_instance.rs` | The named mutex that allows only one instance |
+| `cli.rs` | The command line: no argument starts the app. `--vault-selftest` runs the vault self-test |
+| `hello.rs` | The Windows Hello key source. It is the real code behind the `KeySource` trait |
+| `vault_file.rs` | The vault file store. It is the real code behind the `VaultStore` trait |
+| `selftest.rs` | The vault self-test for Onar. It uses a temporary file, not the real vault |
 
 ## The checks
 
