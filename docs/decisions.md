@@ -83,6 +83,20 @@ All decisions, with the date, the reason and the issue. **Default** means that C
 | A double click on the tray icon (#7) | No change now. Onar decides it with the design (#11) | The popup opens and closes immediately on a double click. This is a detail of the popup behaviour. |
 | The merge of the PR of #7 | Claude merged PR #21 | Onar did the checks by hand and gave the instruction for this PR. |
 
+## Onar decided (2026-12-06, the plan of #9 and the interview before the work)
+
+| Topic | Decision | Reason |
+|---|---|---|
+| The HTTP package (#9) | `ureq` 3 makes the calls to the local API | A small package with blocking calls. The app needs no async runtime for three calls. |
+| The JSON packages (#9) | `serde_json` reads the answers of the local API. The app also uses `serde`, which the workspace has from #8 | The answers are JSON. Onar approved the package with the plan. |
+| The certificate of the local API (#9) | The app does not examine the certificate. This applies only to `127.0.0.1` and the port of the lockfile | Riot Client signs its certificate itself, so no check can pass. The request does not leave the PC. |
+| The process list (#9) | The Windows API of the `windows` package (Toolhelp) lists the processes | No new package. |
+| What a save contains (#9) | The full `Data` folder of Riot Client and the session file of the LoL client. The lockfile is never in a save | Onar confirmed the default of #3. The save continues to work if Riot divides the session into more files. |
+| The unlock comes last (#9) | The save closes Riot Client first and asks for the gesture after that | The key is in memory only for the write. If Onar cancels the gesture, nothing is lost: the session stays in the session file. |
+| Who runs the save (#9) | Only Onar runs `--save-active`. No agent runs it | The command closes Riot Client. |
+| A game is open at a save (#9) | The save stops with an error. It has no forced stop and no question | The question of #6 and the forced stop come with #10. |
+| The PUUID (#9) | It comes from the local API and stays only in the encrypted part of the vault | The PUUID is personal data. |
+
 ## Defaults (2026-12-06)
 
 | Topic | Default | Reason |
@@ -90,6 +104,15 @@ All decisions, with the date, the reason and the issue. **Default** means that C
 | The HKDF inputs (#8) | The input key is the Windows Hello signature. The salt is the 32-byte challenge of the vault. The info text is `Bladesurge vault key v1` | RFC 5869 recommends a salt and a text that names the use. A change of these values closes each vault that exists. A test holds the result. |
 | The index limit (#8) | The index of the vault file has a maximum size of 64 KiB | A damaged file cannot cause a large allocation before the unlock. |
 | The self-test (#8) | `cargo run -p bladesurge -- --vault-selftest` uses a temporary file and three gestures: make, write, read. The first run has one more gesture, because Windows Hello makes the key | The plan gave two gestures. The app does not keep the key between two operations, so each operation needs its own gesture. |
+| The first save (#9) | When no vault exists, the save makes the vault and then unlocks it: two gestures, one time. Each later save has one gesture. The save never makes a vault when a vault file exists | The vault code of #8 stays as the reviewer examined it. A new vault over an old one destroys the saved sessions. |
+| The checks before the close (#9) | The save reads the vault index, the process list, the lockfile, the sign-in state and the PUUID before it closes Riot Client. It reads the process list a second time directly before the close | A failure costs nothing while Riot Client is open. A game can start during the checks. |
+| The LoL client is open at a save (#9) | The save stops with an error: close the LoL client first | A close of the LoL client in a champion select costs a dodge. The save cannot read the phase before #10. |
+| A name that is in use (#9) | The save of a new account stops when the name is in use. A save of a known account keeps the name of its record. A name has 1 to 64 characters | Two rows with the same name cannot be told apart. The index has a size limit. |
+| The PUUID call (#9) | `GET /riot-client-auth/v1/userinfo`, field `sub`. If that fails: `GET /rso-auth/v1/authorization`, field `subject` | The form of the answers is not proven. The two calls are read calls of `docs/riot-session.md` section 7. |
+| The TLS code (#9) | `ureq` uses the TLS of Windows (the feature `native-tls-no-default`, which is `schannel`) | No second TLS package and no list of root certificates comes into the program. The app needs no root certificates, because it calls only the local API. |
+| The basic authentication (#9) | The password of the lockfile goes in the user info of the URL, and `ureq` makes the header. The app refuses a password with a character that is not safe in a URL | No base64 package and no custom encoder. The URL does not go to a log or an error text. |
+| A close with no answer (#9) | If the connection closes or the time ends during the close call, the save waits. It continues only when no client process runs and the lockfile is gone. If not, it stops and saves nothing | Riot Client can close the connection before it answers. A clean close removes the lockfile, a crash does not. A copy after a crash can be old. |
+| The times and the limits of a save (#9) | 15 seconds for the exit of the clients, 5 seconds for one API call, a maximum of 256 files and 16 MiB for one save | The save has no forced stop, so it waits longer than the 8 seconds of the source. All values are data. |
 | Milestones | M0 Foundations, M1 Switch core, M2 Tray app, M3 Daily use | The research comes first, because the session restore is not proven. |
 | Hard limit: the secrets of Onar | An agent reads only the key names of the Riot session file, never the values | The values give access to the account of Onar. |
 | Hard limit: live accounts | An agent does not stop Riot Client or a game, and does not switch the account, without an approval in the session | A match can be in progress. |
