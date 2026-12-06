@@ -6,18 +6,19 @@ Each fact has a mark:
 
 - **[PC]** The fact was examined on the PC of Onar. Only key names, file names and versions were read. No value of the session file was read.
 - **[S1]** to **[S7]** The fact comes from a source in section 15. An agent read the source on 2026-12-06.
+- **[T1]** Onar proved the fact with the test T1 on 2026-12-06. The result is in section 13.
 - **Not proven** The fact needs a test of Onar with a real account. The tests are in section 13.
 
 Riot does not document any of this. Riot Client version on the PC: 143.0.18.5374 [PC].
 
 ## 1. Summary
 
-1. The session of the active account is in one file: `RiotGamesPrivateSettings.yaml`. A copy of this file, restored later, signs the account in without the password [S1] [S2] [S3].
+1. The session of the active account is in one file: `RiotGamesPrivateSettings.yaml`. A copy of this file, restored later, signs the account in without the password [S1] [S2] [S3] [T1].
 2. Riot Client writes a session to the file only when "Stay signed in" is selected [S1] [S2].
 3. Riot Client changes its tokens while it runs. It writes the newest tokens to the file when it closes. An old copy can be dead [S1]. Thus Bladesurge must save the session of the outgoing account at each switch, after a clean close.
 4. Riot Client has a local API on the loopback address. Bladesurge uses it to close the client cleanly, to read which account is signed in, and to see if a restore worked (decided on 2026-12-06).
 5. Two open-source tools use the same method. One of them also uses Windows Hello [S1] [S2].
-6. No test with a real account is done. The method is not proven on the PC of Onar until the tests T1 to T3 pass.
+6. Onar proved the save and the restore of one account by hand (test T1, 2026-12-06). The switch between two accounts is not proven. The first switch with the app is that test (#10).
 
 ## 2. The files
 
@@ -25,7 +26,7 @@ Riot does not document any of this. Riot Client version on the PC: 143.0.18.5374
 |---|---|---|
 | `%LOCALAPPDATA%\Riot Games\Riot Client\Data\RiotGamesPrivateSettings.yaml` | The session file of Riot Client [S1] [S2] [S3] | Save and restore |
 | `%LOCALAPPDATA%\Riot Games\Riot Client\Data\Sessions\` | More session data, if the folder exists [S1]. It does not exist on the PC [PC] | Save and restore, if it exists |
-| `%LOCALAPPDATA%\Riot Games\League of Legends\Data\RiotGamesPrivateSettings.yaml` | The session file of the LoL client [S1]. It exists on the PC [PC] | Save and restore |
+| `%LOCALAPPDATA%\Riot Games\League of Legends\Data\RiotGamesPrivateSettings.yaml` | The session file of the LoL client [S1]. It exists on the PC. On 2026-12-06 it had 32 bytes and only the key `riot-login.persist`, so it held no session [PC] | Save and restore |
 | `%LOCALAPPDATA%\Riot Games\Riot Client\Config\lockfile` | The port and the password of the local API. It exists only while Riot Client runs [S1] [S2] [PC] | Read only. Never save |
 | `%LOCALAPPDATA%\Riot Games\Riot Client\Config\RiotClientSettings.yaml` | Settings: the region, the locale, the last games [PC]. No session | Do not change |
 | `%PROGRAMDATA%\Riot Games\RiotClientInstalls.json` | The path of `RiotClientServices.exe` and of each game [PC] | Read only |
@@ -41,12 +42,17 @@ Bladesurge does not need to understand the full file. It copies the file as a wh
 | Key | Meaning | Source |
 |---|---|---|
 | `rso-authenticator` with `tdid` | The device cookie. It names this PC, not an account. Without it, Riot asks for an email code or the second factor again | [S1] [S2] [PC] |
-| `psl` with `riot-client` and `refresh_token` | The token that keeps the sign-in. A value that is not empty means that the file holds a session | [S1] |
-| `psl.riot-client.last_token_creation_time` | The time of the last token, in milliseconds | [S1] |
-| `psl.riot-client.max_duration_between_restores` | The maximum time between two restores, in seconds. One source gives about 453 days | [S1] |
+| `psl.authorization.riot-client.refresh_token` | The token that keeps the sign-in. A value that is not empty means that the file holds a session | [S1] [PC] |
+| `psl.authorization.riot-client.last_token_creation_time` | The time of the last token, in milliseconds | [S1] [PC] |
+| `psl.authorization.riot-client.max_duration_between_restores` | The maximum time between two restores, in seconds. One source gives about 453 days | [S1] [PC] |
+| `psl.authorization.riot-client.is_dpop_bound` | A flag. It can mean that the token is bound to a key of the client. See the paragraph below | [PC] |
 | A cookie entry with `name: ssid` | The older form of the session | [S1] |
 
-On 2026-12-06 the file on the PC held `psl.authorization.riot-client` with a short value, and `rso-authenticator.tdid`. It held no refresh token and no `ssid` entry, while Riot Client ran [PC]. The probable cause: the sign-in was made without "Stay signed in". Test T0 confirms this.
+**With no session.** On 2026-12-06 the file on the PC held `psl.authorization.riot-client` with a short value, and `rso-authenticator.tdid`. It held no refresh token and no `ssid` entry, while Riot Client ran. The file had 505 bytes [PC]. The probable cause: the sign-in was made without "Stay signed in". The result of T1 agrees with this.
+
+**With a session.** After a sign-in with "Stay signed in" and a clean exit, the file had about 3,650 bytes. Below `psl.authorization.riot-client` it held these keys: `claims`, `id_token`, `is_dpop_bound`, `last_token_creation_time`, `max_duration_between_restores`, `original_token_creation_time`, `refresh_token`, `refresh_token_write_count`, `refresh_tokens_session_id` and `scopes`. The refresh token is on one line, in double quotes. The file held no `ssid` entry [PC].
+
+Not proven: the meaning of `is_dpop_bound`. If the token is bound to a key that is not in the saved files, a restore after a sign-in of a different account can fail. The test T1 passed, so a restore of the same account on the same PC works. The first switch of #10 tells the rest.
 
 A rule for the code: a function that examines the session file gives only a yes or a no, and the two time values. It never gives a token to a log or to an error text.
 
@@ -171,7 +177,8 @@ All process names, phase names and times are data (rule 10 of #1).
 
 - While Riot Client runs: `GET /riot-client-auth/v1/userinfo` gives the PUUID, the game name and the tag line.
 - Bladesurge keeps the PUUID with each saved account. After a restore it compares the PUUID of the API with the PUUID of the selected account. If they are different, it tells Onar.
-- The PUUID and the Riot ID are personal data. They stay in the vault index. They do not go to a log, the repo or an issue.
+- The PUUID is personal data. It stays in the encrypted part of the vault. It does not go to a log, the repo or an issue.
+- The index of the vault holds, in plain text, only the name that Onar gives to the account (the decision of #8). Bladesurge does not read the Riot ID from the API.
 - While Riot Client does not run: Bladesurge keeps the identifier of the account that it restored last [S2].
 
 ## 12. The sequences
@@ -198,7 +205,9 @@ A file of a process that just stopped can stay locked for a moment. Try a file o
 
 ## 13. The tests for Onar
 
-An agent does not do these tests. Onar does them and writes only the result in #3: pass or fail, and what Riot Client showed. Do not write a Riot ID or a value of a file in the issue.
+An agent does not do these tests. Onar does them and writes only the result in the issue: pass or fail, and what Riot Client showed. Do not write a Riot ID or a value of a file in the issue.
+
+**The results (2026-12-06).** T1 passed. Onar did not do T2 and T3 by hand. The first switch between two real accounts with the app is the test for these points. It is the acceptance test of #10.
 
 Put the copies of the tests in a folder outside the repo. They are sessions in plain text. Delete them after the tests.
 
@@ -213,7 +222,9 @@ Put the copies of the tests in a folder outside the repo. They are sessions in p
 5. Copy `A.yaml` back to the `Data` folder with the name `RiotGamesPrivateSettings.yaml`.
 6. Start Riot Client. Expected: account A is signed in, with no password.
 
-**T2. A switch between two accounts.**
+Result of T1 (Onar, 2026-12-06): pass. With the file moved out, Riot Client showed the sign-in screen. With the copy put back, the account was signed in with no password.
+
+**T2. A switch between two accounts.** Not done by hand. #10 examines these points: a saved copy of account A is still good after account B signed in, the copy of the LoL client, and the launch arguments for VALORANT.
 
 1. After T1, close Riot Client with "Exit". Move the session file to the test folder as `A.yaml` again. This is the new copy of A.
 2. Start Riot Client. Sign in to account B with "Stay signed in". Riot can ask for a code. Close Riot Client with "Exit".
