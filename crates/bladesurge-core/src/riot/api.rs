@@ -92,6 +92,9 @@ pub enum ApiErrorKind {
     Unreachable,
     /// The client did not answer in time.
     Timeout,
+    /// The connection closed during the call: a reset, an abort or an end of
+    /// the stream. A close of Riot Client can cause this.
+    Closed,
     /// The client answered with an HTTP status that is not a success.
     Status,
     /// The answer has not the expected form, or the field is missing.

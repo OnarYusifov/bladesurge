@@ -9,19 +9,24 @@
 //! 3. Refuse while a game or a LoL client process runs.
 //! 4. Read the lockfile and make sure that Riot Client runs.
 //! 5. Examine the sign-in state, and read the PUUID.
-//! 6. Close Riot Client with the clean close, and wait for the exit.
-//! 7. Read the session files.
-//! 8. Unlock the vault. This step is the last one before the write, so the
+//! 6. Read the process list again. A game or a LoL client that started in the
+//!    meantime stops the save.
+//! 7. Close Riot Client with the clean close, and wait for the exit. If the
+//!    close call gets no answer (a closed connection or a timeout), the save
+//!    waits as usual. It continues only if no client process runs and the
+//!    lockfile is gone.
+//! 8. Read the session files.
+//! 9. Unlock the vault. This step is the last one before the write, so the
 //!    gesture of Windows Hello comes only when the save can succeed.
-//! 9. Add or replace the record, and write the vault.
+//! 10. Add or replace the record, and write the vault.
 //!
-//! Before step 6 no call changes anything. After a failure in steps 7 to 9
+//! Before step 7 no call changes anything. After a failure in steps 8 to 10
 //! the vault file is unchanged. For the first save, it can hold the new empty
 //! vault.
 
 use std::fmt;
 
-use super::api::{ApiConnector, ApiError, SessionKind};
+use super::api::{ApiCall, ApiConnector, ApiError, ApiErrorKind, SessionKind};
 use super::config::RiotConfig;
 use super::files::{self, FilesError, SessionFileSource};
 use super::lockfile::{self, LockfileError, LockfileSource};
@@ -136,6 +141,11 @@ pub enum SaveError {
     NoSessionInFile,
     /// Another account has this name.
     NameInUse,
+    /// The app asked Riot Client to close and got no answer. The close is not
+    /// confirmed: a client process runs, or the lockfile is still there.
+    QuitNotConfirmed,
+    /// A vault file appeared while the save ran.
+    VaultChanged,
 }
 
 impl fmt::Display for SaveError {
@@ -154,16 +164,7 @@ impl fmt::Display for SaveError {
             Self::ClientNotRunning => {
                 "Riot Client does not run. Start it and sign in. Then save the account again."
             }
-            Self::Api(error) => match error.call {
-                super::api::ApiCall::Connect => "The app cannot connect to Riot Client.",
-                super::api::ApiCall::SessionState => {
-                    "The app cannot read the sign-in state of Riot Client."
-                }
-                super::api::ApiCall::ActivePuuid => {
-                    "The app cannot read the account of Riot Client."
-                }
-                super::api::ApiCall::Quit => "The app cannot ask Riot Client to close.",
-            },
+            Self::Api(error) => return write_api_error(f, error),
             Self::NotSignedIn => "No account is signed in. Sign in. Then save the account.",
             Self::StaySignedInOff => {
                 "Riot Client does not keep the sign-in. Sign out. Then sign in with \"Stay signed in\"."
@@ -177,12 +178,49 @@ impl fmt::Display for SaveError {
                 "Riot Client did not save a session. Sign in with \"Stay signed in\". Then save the account again."
             }
             Self::NameInUse => "Another account has this name. Use a different name.",
+            Self::QuitNotConfirmed => {
+                "The app asked Riot Client to close. Riot Client gave no answer. It can still close. Nothing is saved. Look at Riot Client. Then save the account again."
+            }
+            Self::VaultChanged => {
+                "A vault file appeared during the save. Nothing is saved. Do the save again."
+            }
         };
         f.write_str(text)
     }
 }
 
 impl std::error::Error for SaveError {}
+
+/// Write the text of an API error: the call, the kind in words, and the status
+/// or the code of the system if there is one. These values are not secret.
+fn write_api_error(f: &mut fmt::Formatter<'_>, error: &ApiError) -> fmt::Result {
+    let call = match error.call {
+        ApiCall::Connect => "The app cannot connect to Riot Client.",
+        ApiCall::SessionState => "The app cannot read the sign-in state of Riot Client.",
+        ApiCall::ActivePuuid => "The app cannot read the account of Riot Client.",
+        ApiCall::Quit => "The app cannot ask Riot Client to close.",
+    };
+    let kind = match error.kind {
+        ApiErrorKind::Unreachable => "no connection",
+        ApiErrorKind::Timeout => "no answer in time",
+        ApiErrorKind::Closed => "the connection closed",
+        ApiErrorKind::Status => "bad HTTP status",
+        ApiErrorKind::BadAnswer => "bad answer",
+        ApiErrorKind::Other => "other failure",
+    };
+    write!(f, "{call} Reason: {kind}")?;
+    let mut details = Vec::new();
+    if let Some(status) = error.status {
+        details.push(format!("status {status}"));
+    }
+    if let Some(code) = error.os_code {
+        details.push(format!("system code {code}"));
+    }
+    if !details.is_empty() {
+        write!(f, " ({})", details.join(", "))?;
+    }
+    f.write_str(".")
+}
 
 fn vault_error(error: VaultError) -> SaveError {
     match error {
@@ -258,16 +296,41 @@ pub fn save_active<K: KeySource, S: VaultStore>(
     }
     let puuid = api.active_puuid().map_err(SaveError::Api)?;
 
+    // Look again. A game can start while the app asks the client. The match
+    // can be in progress only some seconds later, but the close is not safe.
+    let processes = deps.processes.list().map_err(SaveError::Processes)?;
+    if !process::running_games(&processes, config).is_empty() {
+        return Err(SaveError::GameOpen);
+    }
+    if !process::running_lol_clients(&processes, config).is_empty() {
+        return Err(SaveError::LolClientOpen);
+    }
+    drop(processes);
+
     // From here on, the client closes. This is the first change.
     deps.observer.step(SaveStep::ClosingClient);
-    api.quit().map_err(SaveError::Api)?;
+    let quit_result = api.quit();
     drop(api);
+    // A close of the client can cut the connection before the answer. Wait
+    // for the exit in that case, and prove the close below. Each other error
+    // stops the save at once.
+    let quit_unconfirmed = match quit_result {
+        Ok(()) => false,
+        Err(error) if matches!(error.kind, ApiErrorKind::Closed | ApiErrorKind::Timeout) => true,
+        Err(error) => return Err(SaveError::Api(error)),
+    };
     deps.observer.step(SaveStep::WaitingForExit);
     match process::wait_for_exit(deps.processes, deps.clock, config)
         .map_err(SaveError::Processes)?
     {
         WaitResult::Exited => {}
+        WaitResult::StillRuns if quit_unconfirmed => return Err(SaveError::QuitNotConfirmed),
         WaitResult::StillRuns => return Err(SaveError::ClientStillRuns),
+    }
+    // A clean close removes the lockfile. A crash leaves it. Without the
+    // answer of the client, the lockfile is the proof of a clean close.
+    if quit_unconfirmed && !matches!(deps.lockfile.read(), Ok(None)) {
+        return Err(SaveError::QuitNotConfirmed);
     }
 
     deps.observer.step(SaveStep::ReadingFiles);
@@ -279,7 +342,15 @@ pub fn save_active<K: KeySource, S: VaultStore>(
     let session_files =
         files::read_save_files(deps.files, deps.clock, config).map_err(SaveError::Files)?;
 
-    // The unlock comes last. A new vault needs a create and an unlock.
+    // The unlock comes last. A new vault needs a create and an unlock. A vault
+    // file that appeared since the first look is never replaced.
+    if !vault_exists {
+        match vault.read_index() {
+            Err(VaultError::NoVault) => {}
+            Ok(_) => return Err(SaveError::VaultChanged),
+            Err(error) => return Err(vault_error(error)),
+        }
+    }
     let prompts = if vault_exists { 1 } else { 2 };
     deps.observer.step(SaveStep::UnlockPrompt {
         prompt: 1,

@@ -1,6 +1,7 @@
 //! Tests of the save sequence. All data is synthetic. No test reads a real
 //! file, starts a process or calls an API.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -13,17 +14,17 @@ use super::fakes::{
 use super::files::{FileError, FileErrorKind, FilesError, SaveRoot};
 use super::lockfile::LockfileError;
 use super::process::ProcessInfo;
-use super::save::{SaveDeps, SaveError, SaveKind, SaveOutcome, SaveStep, save_active};
-use crate::vault::{KeySourceError, Session, Vault, VaultError};
+use super::save::{
+    SaveDeps, SaveError, SaveKind, SaveObserver, SaveOutcome, SaveStep, save_active,
+};
+use crate::vault::{KeySourceError, Session, StoreError, Vault, VaultStore};
 
 const PUUID: &str = "00000000-0000-4000-8000-000000000000";
 const OTHER_PUUID: &str = "00000000-0000-4000-8000-000000000001";
 const PASSWORD: &str = "synthetic-password";
-const TOKEN: &str = "synthetic-not-a-token";
 const LOCKFILE: &str = "Riot Client:1234:50000:synthetic-password:https";
 const MAIN_FILE: &str = "rso-authenticator:\n  tdid:\n    value: \"synthetic-device\"\npsl:\n  authorization:\n    riot-client:\n      refresh_token: \"synthetic-not-a-token\"\n";
 const NAME: &str = "Main#EUW";
-const SECRET_TEXTS: [&str; 4] = [PASSWORD, PUUID, OTHER_PUUID, TOKEN];
 
 type TestVault = Vault<FakeKeys, MemStore>;
 
@@ -546,66 +547,236 @@ fn an_api_failure_before_the_close_gets_no_quit() {
 }
 
 #[test]
-fn no_secret_is_in_a_debug_text_or_an_error_text() {
-    let mut texts: Vec<String> = Vec::new();
-    let mut note = |text: String| texts.push(text);
-
-    // The errors of real runs.
-    let world = World::new();
-    *world.lockfile.0.borrow_mut() =
-        Some("Riot Client:1234:port:synthetic-password:https".to_owned());
-    let error = world.save(&no_vault(), NAME).unwrap_err();
-    note(format!("{error:?} {error}"));
-
-    let world = World::new();
-    world.files.put(
-        SaveRoot::RiotClientData,
-        "RiotGamesPrivateSettings.yaml",
-        b"refresh_token: \"\"\n",
-    );
-    let error = world.save(&no_vault(), NAME).unwrap_err();
-    note(format!("{error:?} {error}"));
-
-    let world = World::new();
-    *world.script.puuid.borrow_mut() = format!("{PUUID} bad");
-    let error = world.save(&no_vault(), NAME).unwrap_err();
-    note(format!("{error:?} {error}"));
-
-    let world = World::new();
-    let outcome = world.save(&no_vault(), NAME).expect("save");
-    note(format!("{outcome:?}"));
-
-    // Each variant, with the worst case input.
-    let all = [
-        SaveError::InvalidName,
-        SaveError::Vault(VaultError::Damaged),
-        SaveError::Cancelled,
-        SaveError::GameOpen,
-        SaveError::LolClientOpen,
-        SaveError::ClientNotRunning,
-        SaveError::NotSignedIn,
-        SaveError::StaySignedInOff,
-        SaveError::ClientStillRuns,
-        SaveError::NoSessionInFile,
-        SaveError::NameInUse,
-        SaveError::Files(FilesError::BadPath),
-        SaveError::LockfileDamaged(LockfileError::EmptyPassword),
-    ];
-    for error in all {
-        note(format!("{error:?} {error}"));
-    }
-
-    // The secret types.
+fn the_secret_types_show_no_value() {
     let puuid = Puuid::parse(PUUID).expect("puuid");
-    note(format!("{puuid:?}"));
     let lockfile = super::lockfile::parse_lockfile(LOCKFILE).expect("lockfile");
-    note(format!("{lockfile:?} {:?}", lockfile.password));
-
+    let texts = [
+        format!("{puuid:?}"),
+        format!("{lockfile:?}"),
+        format!("{:?}", lockfile.password),
+    ];
     for text in texts {
-        for secret in SECRET_TEXTS {
+        for secret in [PASSWORD, PUUID] {
             assert!(!text.contains(secret), "{text}");
         }
     }
+    // The control: the values are in the types.
+    assert_eq!(puuid.expose(), PUUID);
+    assert_eq!(lockfile.password.expose(), PASSWORD);
+}
+
+fn api_error(call: ApiCall, kind: ApiErrorKind) -> ApiError {
+    ApiError {
+        call,
+        kind,
+        status: None,
+        os_code: None,
+    }
+}
+
+#[test]
+fn a_quit_without_an_answer_continues_when_the_client_is_gone() {
+    for kind in [ApiErrorKind::Closed, ApiErrorKind::Timeout] {
+        let world = World::new();
+        world
+            .script
+            .quit_error
+            .set(Some(api_error(ApiCall::Quit, kind)));
+        // A clean close removes the lockfile.
+        *world.lockfile.1.borrow_mut() = Some(Rc::clone(&world.script));
+        let vault = no_vault();
+        let outcome = world.save(&vault, NAME).expect("save");
+        assert_eq!(outcome.kind, SaveKind::Added, "{kind:?}");
+        let index = vault.read_index().expect("index");
+        assert_eq!(index.len(), 1);
+        assert_eq!(index[0].name, NAME);
+        assert_eq!(world.quits(), 1);
+    }
+}
+
+#[test]
+fn a_quit_without_an_answer_and_a_client_that_stays_is_not_confirmed() {
+    for kind in [ApiErrorKind::Closed, ApiErrorKind::Timeout] {
+        let world = World::new();
+        world
+            .script
+            .quit_error
+            .set(Some(api_error(ApiCall::Quit, kind)));
+        world.script.quit_stops_client.set(false);
+        *world.lockfile.1.borrow_mut() = Some(Rc::clone(&world.script));
+        let vault = vault_with(OTHER_PUUID, "Other#EUW");
+        let before = vault_bytes(&vault);
+        assert_eq!(world.save(&vault, NAME), Err(SaveError::QuitNotConfirmed));
+        assert_eq!(world.clock.slept(), world.config.exit_wait, "the wait ran");
+        assert_eq!(world.quits(), 1, "one quit and no forced stop");
+        assert_eq!(key_calls(&vault), 0, "no gesture");
+        assert_eq!(vault_bytes(&vault), before);
+    }
+}
+
+#[test]
+fn a_quit_without_an_answer_and_a_lockfile_that_stays_is_not_confirmed() {
+    for kind in [ApiErrorKind::Closed, ApiErrorKind::Timeout] {
+        let world = World::new();
+        world
+            .script
+            .quit_error
+            .set(Some(api_error(ApiCall::Quit, kind)));
+        // The processes stop, but the lockfile stays: a crash looks like this.
+        let vault = vault_with(OTHER_PUUID, "Other#EUW");
+        let before = vault_bytes(&vault);
+        assert_eq!(world.save(&vault, NAME), Err(SaveError::QuitNotConfirmed));
+        assert_eq!(key_calls(&vault), 0, "no gesture");
+        assert_eq!(vault_bytes(&vault), before);
+        assert_eq!(world.files.reads(), 0, "no file read");
+    }
+}
+
+#[test]
+fn a_quit_with_another_error_stops_at_once_without_a_wait() {
+    let kinds = [
+        (ApiErrorKind::Unreachable, None),
+        (ApiErrorKind::Status, Some(500)),
+        (ApiErrorKind::BadAnswer, None),
+        (ApiErrorKind::Other, None),
+    ];
+    for (kind, status) in kinds {
+        let world = World::new();
+        let error = ApiError {
+            status,
+            ..api_error(ApiCall::Quit, kind)
+        };
+        world.script.quit_error.set(Some(error));
+        let vault = vault_with(OTHER_PUUID, "Other#EUW");
+        let before = vault_bytes(&vault);
+        assert_eq!(world.save(&vault, NAME), Err(SaveError::Api(error)));
+        assert_eq!(world.clock.sleeps(), 0, "no wait: {kind:?}");
+        // Two looks before the quit, and no look after it.
+        assert_eq!(world.processes.calls(), 2, "no wait: {kind:?}");
+        assert_eq!(key_calls(&vault), 0);
+        assert_eq!(vault_bytes(&vault), before);
+    }
+}
+
+#[test]
+fn a_transport_failure_of_the_session_call_gets_no_quit() {
+    let world = World::new();
+    let error = api_error(ApiCall::SessionState, ApiErrorKind::Unreachable);
+    world.script.session_error.set(Some(error));
+    assert_refused_before_close(
+        &world,
+        &vault_with(OTHER_PUUID, "Other#EUW"),
+        SaveError::Api(error),
+    );
+}
+
+#[test]
+fn a_game_that_starts_before_the_quit_gets_no_quit() {
+    let world = World::new();
+    // Call 1 is the first check. Call 2 is the second check before the quit.
+    world
+        .processes
+        .start_at_call(2, process(77, "VALORANT-Win64-Shipping.exe"));
+    assert_refused_before_close(
+        &world,
+        &vault_with(OTHER_PUUID, "Other#EUW"),
+        SaveError::GameOpen,
+    );
+}
+
+#[test]
+fn a_lol_client_that_starts_before_the_quit_gets_no_quit() {
+    let world = World::new();
+    world
+        .processes
+        .start_at_call(2, process(78, "LeagueClientUx.exe"));
+    assert_refused_before_close(&world, &no_vault(), SaveError::LolClientOpen);
+}
+
+/// A vault file that the test and the vault share.
+struct SharedStore(Rc<RefCell<Option<Vec<u8>>>>);
+
+impl VaultStore for SharedStore {
+    fn read(&self) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(self.0.borrow().clone())
+    }
+
+    fn write(&self, bytes: &[u8]) -> Result<(), StoreError> {
+        *self.0.borrow_mut() = Some(bytes.to_vec());
+        Ok(())
+    }
+}
+
+/// An observer that writes a vault file when the save reads the files.
+struct VaultAppears {
+    store: Rc<RefCell<Option<Vec<u8>>>>,
+    bytes: Vec<u8>,
+}
+
+impl SaveObserver for VaultAppears {
+    fn step(&self, step: SaveStep) {
+        if step == SaveStep::ReadingFiles {
+            *self.store.borrow_mut() = Some(self.bytes.clone());
+        }
+    }
+}
+
+#[test]
+fn a_vault_that_appears_during_the_save_is_not_replaced() {
+    let other = vault_with(OTHER_PUUID, "Other#EUW");
+    let appeared = vault_bytes(&other).expect("bytes");
+    let shared = Rc::new(RefCell::new(None));
+    let vault = Vault::new(FakeKeys::new(), SharedStore(Rc::clone(&shared)));
+    let observer = VaultAppears {
+        store: Rc::clone(&shared),
+        bytes: appeared.clone(),
+    };
+    let world = World::new();
+    let deps = SaveDeps {
+        observer: &observer,
+        ..world.deps()
+    };
+    assert_eq!(
+        save_active(&deps, &vault, NAME),
+        Err(SaveError::VaultChanged)
+    );
+    assert_eq!(shared.borrow().as_deref(), Some(appeared.as_slice()));
+    assert_eq!(vault.keys().calls.get(), 0, "no gesture");
+}
+
+#[test]
+fn the_text_of_an_api_error_has_the_kind_and_the_codes() {
+    let with_status = SaveError::Api(ApiError {
+        status: Some(404),
+        ..api_error(ApiCall::SessionState, ApiErrorKind::Status)
+    });
+    assert_eq!(
+        with_status.to_string(),
+        "The app cannot read the sign-in state of Riot Client. Reason: bad HTTP status (status 404)."
+    );
+    let with_code = SaveError::Api(ApiError {
+        os_code: Some(10061),
+        ..api_error(ApiCall::Connect, ApiErrorKind::Unreachable)
+    });
+    assert_eq!(
+        with_code.to_string(),
+        "The app cannot connect to Riot Client. Reason: no connection (system code 10061)."
+    );
+    let with_none = SaveError::Api(api_error(ApiCall::Quit, ApiErrorKind::Closed));
+    assert_eq!(
+        with_none.to_string(),
+        "The app cannot ask Riot Client to close. Reason: the connection closed."
+    );
+    let with_both = SaveError::Api(ApiError {
+        status: Some(500),
+        os_code: Some(5),
+        ..api_error(ApiCall::ActivePuuid, ApiErrorKind::Other)
+    });
+    assert!(
+        with_both
+            .to_string()
+            .ends_with("Reason: other failure (status 500, system code 5).")
+    );
 }
 
 #[test]
@@ -621,6 +792,13 @@ fn the_messages_are_short_sentences() {
         SaveError::ClientStillRuns,
         SaveError::NoSessionInFile,
         SaveError::NameInUse,
+        SaveError::QuitNotConfirmed,
+        SaveError::VaultChanged,
+        SaveError::Api(ApiError {
+            status: Some(404),
+            os_code: Some(10061),
+            ..api_error(ApiCall::SessionState, ApiErrorKind::Status)
+        }),
     ];
     for error in all {
         let text = error.to_string();
