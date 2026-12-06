@@ -1,0 +1,55 @@
+# Bladesurge: decisions
+
+All decisions, with the date, the reason and the issue. **Default** means that Claude selected the value, because a spec needs a value. Onar can change each default.
+
+## Onar decided (2026-12-06, the first brief)
+
+| Topic | Decision | Reason |
+|---|---|---|
+| Goal | A minimal tray app that switches the Riot account in Riot Client | Today a switch needs many steps: close all, sign out, sign in, start the game. This tires the user. |
+| Name | Bladesurge | Onar's choice. |
+| Sign-in method | The app saves the session of an account and restores it. It does not save the password, if sessions work | A saved session gives the sign-in without the password. |
+| Secrets on the disk | Nothing stays on the disk in plain text. A symmetric key encrypts the saved data | A copied file must not give access to an account. |
+| Secrets in memory | Nothing stays in memory for a long time | A memory dump must not give access to an account. |
+| Unlock for each switch | The app asks for an unlock at each switch | The key is not kept between switches. |
+| Design | Clean and minimal. No eyebrow text and no other careless design language | Onar's choice. The details come in #11. |
+| Scope | The first version only switches accounts. More functions can come later | Onar's choice. |
+| Workflow | The same agent workflow as the other projects of Onar: issues, two gates, agent roles, worktrees for parallel work | Onar asked for a copy. The source is `valstats`. |
+| Split of the work | Onar explains (10 percent), the agents work (80 percent), Onar reviews (10 percent) | Onar's choice. |
+
+## Onar decided (2026-12-06, the first interview)
+
+| Topic | Decision | Reason |
+|---|---|---|
+| Users | Only Onar, on one PC. A private repo. A portable program, no installer | The largest risk is the session restore. The packaging for other persons can wait. |
+| Stack | Rust with GPUI. The tray icon comes from the `tray-icon` crate. The research #4 must prove that the two work together | The same stack as `bodex` and `valstats`. The UI is native, so the app can erase its memory. The unlock does not go through a browser engine. |
+| Dead session | Bladesurge opens Riot Client at the sign-in. Onar signs in with "Stay signed in". Bladesurge saves the new session over the old one | No password is stored. A filled sign-in form breaks when Riot changes it. |
+| Vault unlock | Windows Hello releases the key, if the research #5 proves that it works. If not, a PIN with a key that is bound to this PC (Argon2id and DPAPI) | Onar asked for the method that malware cannot use. The TPM holds the key. No program can copy it or find it by trial. Windows Hello is available on the PC (examined on 2026-12-06). |
+| Vault unlock, the limits | Onar knows the two limits of Windows Hello | The session of the active account is in the file of Riot Client during the play. Malware can show its own Windows Hello prompt. |
+| Tray flow | Each account row has a LoL button and a VAL button. One click, one unlock, then Bladesurge closes Riot Client, restores the session and starts the game | The example of Onar: League on account X, then VALORANT on account Y. |
+| LoL settings | One shared set of `PersistedSettings.json` and `game.cfg` stays read-only. A toggle in the tray unlocks the set for a change, then locks it again | Today Onar locks the files by hand, so that each account has the same settings. |
+| Repo | `OnarYusifov/bladesurge`, private, the branch `main` | The same setup as `valstats`. |
+| Delivery | One PR for each issue, rebase merge only, Conventional Commits | The same as `valstats`. |
+| Language | English only. All text in ASD-STE100, also the UI text | The same as `valstats`. |
+| CI/CD | No CI/CD in the repo. The checks run on the PC of Onar | The same as `valstats`. One user, one PC. |
+| Attribution | No Claude attribution in commits and PRs | The same as `valstats`. |
+
+## Defaults (2026-12-06)
+
+| Topic | Default | Reason |
+|---|---|---|
+| Milestones | M0 Foundations, M1 Switch core, M2 Tray app, M3 Daily use | The research comes first, because the session restore is not proven. |
+| Hard limit: the secrets of Onar | An agent reads only the key names of the Riot session file, never the values | The values give access to the account of Onar. |
+| Hard limit: live accounts | An agent does not stop Riot Client or a game, and does not switch the account, without an approval in the session | A match can be in progress. |
+| Hard limit: the games | No code injection, no memory reads, no debugger, no input automation | The games run Vanguard. The same limit as in `bodex`. |
+| Hard limit: cryptography | Reviewed packages and the Windows APIs only. No custom cipher and no custom key derivation | Rule 9 of #1. A custom cipher is a common cause of defects. |
+| Tests with real accounts | Onar does each test with a real account. The agent writes the steps | The agent must not have the session data. |
+
+## Facts (2026-12-06)
+
+| Fact | Source |
+|---|---|
+| Riot Client keeps its private settings in `%LOCALAPPDATA%\Riot Games\Riot Client\Data\RiotGamesPrivateSettings.yaml` | The PC of Onar. |
+| On 2026-12-06 that file held only a device identifier (`rso-authenticator.tdid`) and no sign-in session, while Riot Client ran | The key names of the file. The research #3 finds out when the file holds a session. |
+| Windows Hello is available on the PC of Onar: `KeyCredentialManager.IsSupportedAsync` gives `True` | A query on the PC of Onar. |
+| Rust 1.100 is installed. The .NET SDK is not installed | A query on the PC of Onar. |

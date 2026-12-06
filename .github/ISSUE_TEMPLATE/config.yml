@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Working agreement
+    url: https://github.com/OnarYusifov/bladesurge/issues/1
+    about: Read the rules before you open an issue.
+  - name: Contribution guide
+    url: https://github.com/OnarYusifov/bladesurge/blob/main/CONTRIBUTING.md
+    about: The labels, the milestones, the branches, the commits and the PRs.

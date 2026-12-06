@@ -1,0 +1,37 @@
+name: Task
+description: Planned work. Setup, config, refactor, docs or content.
+labels: ["type: task", "status: needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Write the title as "Subject: outcome". Example: "Repo: the labels file holds all labels".
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: Write what the task does, and why it is necessary.
+    validations:
+      required: true
+  - type: textarea
+    id: plan
+    attributes:
+      label: Plan
+      description: Write the steps as a checklist. Onar must approve the plan before the work starts.
+      value: |
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      value: |
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Links, limits, related issues.

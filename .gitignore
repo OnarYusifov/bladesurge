@@ -1,0 +1,20 @@
+# Secrets and personal data never enter the repo.
+.env
+.env.*
+!.env.example
+*.key
+*.vault
+secrets/
+data/
+RiotGamesPrivateSettings*.yaml
+
+# Rust
+target/
+
+# Claude Code
+.claude/settings.local.json
+.claude/worktrees/
+
+# Tools
+.DS_Store
+Thumbs.db

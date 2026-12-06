@@ -1,0 +1,42 @@
+name: Feature
+description: A new function in the app.
+labels: ["type: feature", "status: needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Write the title as "Subject: outcome". Example: "Switch: the app starts the selected game after the session is restored".
+        Onar must approve the plan before the work starts. If the plan needs decisions, interview Onar first.
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: Write what the feature does, and what Onar can do with it.
+    validations:
+      required: true
+  - type: textarea
+    id: decided
+    attributes:
+      label: Decided
+      description: Write the decisions that apply, with the date and the issue.
+  - type: textarea
+    id: plan
+    attributes:
+      label: Plan
+      description: Write the steps as a checklist. Onar must approve the plan before the work starts.
+      value: |
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      value: |
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: related
+    attributes:
+      label: Related issues

@@ -1,0 +1,33 @@
+name: Research
+description: Find the facts for a decision or a plan.
+title: "Research: "
+labels: ["type: research", "status: needs-triage"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: Write the question that the research must answer.
+    validations:
+      required: true
+  - type: textarea
+    id: questions
+    attributes:
+      label: Questions
+      value: |
+        1.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: Write the result that the research must give. Example, a doc with a table and a recommendation, or a decision issue.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      value: |
+        - [ ] Each fact has a source link.

@@ -1,0 +1,43 @@
+name: Decision
+description: Onar selects one option.
+title: "Decide: "
+labels: ["type: decision", "owner: onar", "status: needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Onar makes the decision. Write the options and your recommendation. Do not decide.
+        When the work reaches this issue, interview Onar with multiple-choice questions. See the decision flow in #1.
+  - type: textarea
+    id: decision
+    attributes:
+      label: Decision
+      description: After the interview, write the choice of Onar here, with the date.
+      value: Not decided yet.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Write why this decision is necessary. Write the requirements and the related issues.
+    validations:
+      required: true
+  - type: textarea
+    id: options
+    attributes:
+      label: Options
+      description: For each option, write the advantages and the disadvantages.
+    validations:
+      required: true
+  - type: textarea
+    id: recommendation
+    attributes:
+      label: Recommendation
+      description: Write the option that you recommend, and the reason.
+    validations:
+      required: true
+  - type: textarea
+    id: questions
+    attributes:
+      label: Questions for Onar
