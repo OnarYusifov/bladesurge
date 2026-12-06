@@ -6,6 +6,7 @@
 
 pub mod config;
 pub mod files;
+pub mod lockfile;
 pub mod process;
 
 #[cfg(test)]
