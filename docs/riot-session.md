@@ -185,11 +185,14 @@ All process names, phase names and times are data (rule 10 of #1).
 
 **Save** (the active account goes into the vault):
 
-1. Read the identity of the active account from the local API.
-2. Do the question of section 8, if necessary.
-3. Close the clients cleanly (section 8).
+1. Make sure that the vault index is readable, that no game and no LoL client runs, and that Riot Client is signed in with "Stay signed in".
+2. Read the identity of the active account from the local API.
+3. Examine the processes again. Then close Riot Client cleanly and wait (section 8).
 4. Make sure that the session file holds a session (section 3). If not, tell Onar to sign in with "Stay signed in".
-5. Encrypt the files of section 2 into the vault record of the account.
+5. Read the files of section 2. Then ask for the unlock. The unlock comes last.
+6. Encrypt the files into the vault record of the account. A record with the same PUUID is replaced.
+
+This is the sequence of the save command of #9. It has no question and no forced stop: with a game or the LoL client open, it stops. The switch of #10 adds the question of section 8 and the forced stop.
 
 **Restore** (an account comes out of the vault):
 
