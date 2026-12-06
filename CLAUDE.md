@@ -4,7 +4,7 @@
 
 Bladesurge is a tray app for Windows that switches the Riot account in Riot Client. Onar is the only user and makes all decisions. The full rule set is the pinned issue #1 Working agreement. `AGENTS.md` above holds the short copy.
 
-The app is in Rust with GPUI. The Rust workspace does not exist before #7. The build, test and lint commands come with it. Until then, the Commands table in `AGENTS.md` has no check commands.
+The app is in Rust with GPUI. The Rust workspace has two crates: `crates/bladesurge-core` and `crates/bladesurge`. See `docs/architecture.md`. The check commands are in the Commands table of `AGENTS.md`.
 
 Onar set the split of the work: Onar explains (10 percent), the agents do the work (80 percent), Onar reviews (10 percent).
 

@@ -63,6 +63,14 @@ All decisions, with the date, the reason and the issue. **Default** means that C
 | Tray and popup (#4) | Rust with GPUI is confirmed | Onar saw the spike: a click on the tray icon opens the popup, and a click in another place closes it. |
 | Merge of #17 and #19 | Claude merged the two docs PRs | Onar gave the instruction for these two PRs on 2026-12-06. The rule that Onar merges all other PRs stays. |
 
+## Onar decided (2026-12-06, the plan of #7)
+
+| Topic | Decision | Reason |
+|---|---|---|
+| The source of GPUI (#7) | GPUI comes from the Zed git repo at one fixed commit (`rev` in `crates/bladesurge/Cargo.toml`), not from crates.io. A change of the commit is one deliberate step | The release 0.2.2 on crates.io has no `QuitMode::Explicit`. It stops the app when the last window closes, so a tray app cannot use it. GPUI has breaking changes between versions. Onar accepted the cost: the first build downloads about 430 MB and uses about 4 GB in `target/`. |
+| The two crates (#7) | `bladesurge-core` has no UI, no Windows calls and no `unsafe` code. It reaches Windows, the files, the processes and the local API only through traits. `bladesurge` holds the UI and the Windows code | Tests of the vault, the session logic and the switch use fakes. They need no Riot Client and no real account. |
+| The size of the app (#7) | A program of about 10 MiB that uses about 41 to 57 MB of memory is acceptable | The values of the spike #4. Onar approved them with the plan. |
+
 ## Defaults (2026-12-06)
 
 | Topic | Default | Reason |

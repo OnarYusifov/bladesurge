@@ -80,7 +80,7 @@ This is a short copy of the rules in #1.
 | `docs/glossary.md` | The words that the docs and the code use |
 | `docs/riot-session.md` | How Riot Client keeps a session, the local API, the processes, and the sequences of a save and a restore |
 | `docs/vault.md` | The vault key from Windows Hello, the cipher, the file format, the fallback and the threat model |
-| `docs/architecture.md` | The system design (comes with #7) |
+| `docs/architecture.md` | The two crates, the modules of the app, and the rule for the core |
 | `DESIGN.md` | The visual design and the screens (after #11) |
 | `.claude/agents/` | The Claude agent roles: lead, worker, reviewer, Explore, test-runner. The workflow is in `CLAUDE.md` |
 
