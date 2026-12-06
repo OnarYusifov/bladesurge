@@ -47,6 +47,14 @@ All decisions, with the date, the reason and the issue. **Default** means that C
 | Design: the game buttons (#11) | The game icons, with no text | Onar's choice. The icons are artwork of Riot. A release for other persons needs a new decision. |
 | LoL settings: the lock after an unlock (#14) | Bladesurge locks the settings files again when League of Legends closes | The lock cannot be forgotten. |
 
+## Onar decided (2026-12-06, the interview on the results of #3)
+
+| Topic | Decision | Reason |
+|---|---|---|
+| Local API (#3) | Bladesurge uses the local API of Riot Client and of the LoL client on the loopback address: read calls, and one call for a clean close. It sends no credentials | Riot Client changes its tokens while it runs. Only a clean close writes the newest tokens to the session file. The API also tells which account is signed in and if a restore worked. |
+| The question in the LoL client phases (#6) | Bladesurge also asks before a close in the phases ReadyCheck, ChampSelect, GameStart, InProgress, Reconnect and CheckedIntoTournament. The lobby closes with no question | A close in a ready check or a champion select costs a dodge. No match process runs at that time. |
+| The session in plain text (#3) | The session of the active account stays in the session file of Riot Client until the next switch. Bladesurge moves it to the vault only at a switch | The simplest design. The shortcut of Riot Client continues to work for the last account. Onar knows that a program of the same Windows user can read the file during that time. |
+
 ## Defaults (2026-12-06)
 
 | Topic | Default | Reason |
@@ -57,6 +65,7 @@ All decisions, with the date, the reason and the issue. **Default** means that C
 | Hard limit: the games | No code injection, no memory reads, no debugger, no input automation | The games run Vanguard. The same limit as in `bodex`. |
 | Hard limit: cryptography | Reviewed packages and the Windows APIs only. No custom cipher and no custom key derivation | Rule 9 of #1. A custom cipher is a common cause of defects. |
 | Tests with real accounts | Onar does each test with a real account. The agent writes the steps | The agent must not have the session data. |
+| What a save contains | The full `Data` folder of Riot Client and the session file of the LoL client. See `docs/riot-session.md` section 2 | The save continues to work if Riot divides the session into more files. The plan of #9 can change this. |
 
 ## Facts (2026-12-06)
 

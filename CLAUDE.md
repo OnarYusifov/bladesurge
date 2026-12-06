@@ -15,7 +15,8 @@ Onar set the split of the work: Onar explains (10 percent), the agents do the wo
 - **No passwords.** Bladesurge never stores a Riot password and never types one into a sign-in form.
 - **No plain text on the disk.** Bladesurge writes session data only to the encrypted vault and to the session file that Riot Client reads.
 - **Short life in memory.** Keep a key or decrypted session data in memory only for the time of one switch. Then erase it.
-- **Do not touch the games.** No code injection, no memory reads, no debugger, no input automation. The games run Vanguard.
+- **Do not touch the games.** No code injection, no memory reads, no debugger, no input automation. The games run Vanguard. Bladesurge never stops or changes Vanguard.
+- **Local API.** Bladesurge can use the local API of Riot Client and of the LoL client on the loopback address: read calls and the clean close. It sends no credentials. The password of the lockfile is a secret. See `docs/riot-session.md` section 7.
 - **Live accounts.** Do not stop Riot Client or a game, and do not switch the account, without an approval of Onar in the session.
 - **Cryptography.** Use reviewed packages and the Windows APIs. Do not write a cipher or a key derivation.
 - **Never:** push to `main`, merge a PR, force-push, publish a release, spend credits on a paid service, or add a secret to the repo.
