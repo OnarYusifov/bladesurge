@@ -1,0 +1,24 @@
+[package]
+name = "gpui-tray-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Spike for issue #4: a tray icon and a GPUI popup window on Windows"
+
+# The spike is not part of a workspace.
+[workspace]
+
+[dependencies]
+# GPUI from the Zed repo, pinned to one commit of main (2026-12-06).
+# The crates.io release 0.2.2 (2025-10-22) has no QuitMode::Explicit.
+gpui = { git = "https://github.com/zed-industries/zed", rev = "344bcda06a42124147911e689684d48a8853ef6b" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "344bcda06a42124147911e689684d48a8853ef6b" }
+tray-icon = "0.28"
+# Both are already in the dependency tree of GPUI. The spike uses the same versions.
+futures = "0.3"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_HiDpi"] }
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
