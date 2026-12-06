@@ -16,6 +16,9 @@ mod config;
 mod hello;
 mod log;
 mod popup;
+mod processes;
+mod riot_api;
+mod riot_files;
 mod save_cmd;
 mod selftest;
 mod single_instance;
@@ -35,6 +38,7 @@ fn main() {
         Ok(cli::Command::RunApp) => {}
         Ok(cli::Command::VaultSelftest) => std::process::exit(selftest::run()),
         Ok(cli::Command::ListAccounts) => std::process::exit(save_cmd::list_accounts()),
+        Ok(cli::Command::SaveActive(name)) => std::process::exit(save_cmd::save_active(&name)),
         Err(_) => {
             eprintln!("{}", cli::USAGE);
             std::process::exit(2);

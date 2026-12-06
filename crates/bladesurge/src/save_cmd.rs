@@ -1,15 +1,30 @@
 //! The commands for the saved accounts.
 //!
 //! `--list-accounts` prints the names of the vault index. It needs no unlock
-//! and no Windows Hello prompt. The output shows only in the debug program,
-//! because the release program has no console.
+//! and no Windows Hello prompt.
+//!
+//! `--save-active <name>` closes Riot Client and saves the active account into
+//! the vault. The output shows only in the debug program, because the release
+//! program has no console. No text holds a PUUID, a password, a file content or
+//! a path with the user name.
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bladesurge_core::riot::config::RiotConfig;
+use bladesurge_core::riot::process::Clock;
+use bladesurge_core::riot::save::{
+    SaveDeps, SaveError, SaveKind, SaveObserver, SaveOutcome, SaveStep, save_active as run_save,
+};
 use bladesurge_core::vault::{IndexEntry, Vault, VaultError};
+use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 
 use crate::config;
 use crate::hello::{HelloKeySource, KeyMode};
+use crate::processes::ToolhelpProcesses;
+use crate::riot_api::UreqConnector;
+use crate::riot_files::{RiotFiles, RiotLockfile};
 use crate::vault_file::{FileVaultStore, default_vault_path};
 
 /// The path of the real vault file. `None` if `%LOCALAPPDATA%` is not set.
@@ -54,6 +69,148 @@ pub fn list_accounts() -> i32 {
     }
 }
 
+/// The real clock.
+struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now_unix(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |time| time.as_secs())
+    }
+
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+}
+
+/// The text for a step of the save.
+fn step_text(step: SaveStep) -> String {
+    match step {
+        SaveStep::ClosingClient => "The app asks Riot Client to close.".to_owned(),
+        SaveStep::WaitingForExit => "The app waits for Riot Client to stop.".to_owned(),
+        SaveStep::ReadingFiles => "The app reads the session files.".to_owned(),
+        SaveStep::UnlockPrompt { prompt, of } => {
+            format!("Windows Hello prompt {prompt} of {of} comes now. Use your gesture.")
+        }
+        SaveStep::Writing => "The app writes the vault.".to_owned(),
+    }
+}
+
+/// The observer that prints each step. It also notes that the close began.
+struct PrintObserver {
+    close_began: Cell<bool>,
+}
+
+impl SaveObserver for PrintObserver {
+    fn step(&self, step: SaveStep) {
+        if step == SaveStep::ClosingClient {
+            self.close_began.set(true);
+        }
+        println!("{}", step_text(step));
+    }
+}
+
+/// The note for an error after the close, or `None`.
+///
+/// The note is true only if the close began, the client is surely closed and
+/// the save stopped before the write. The errors of the API and of the wait
+/// do not give this knowledge, so they have no note.
+fn closed_note(close_began: bool, error: &SaveError) -> Option<&'static str> {
+    let client_is_closed = close_began
+        && matches!(
+            error,
+            SaveError::Files(_)
+                | SaveError::NoSessionInFile
+                | SaveError::Cancelled
+                | SaveError::Vault(_)
+                | SaveError::NameInUse
+        );
+    client_is_closed.then_some(
+        "Riot Client is closed. Nothing is saved. The session stays in the session file. Start Riot Client again.",
+    )
+}
+
+/// The lines for the result of a save. `given` is the name from the command.
+fn outcome_lines(outcome: &SaveOutcome, given: &str) -> Vec<String> {
+    match outcome.kind {
+        SaveKind::Added => vec![format!("The account \"{}\" is added.", outcome.name)],
+        SaveKind::Replaced => {
+            let mut lines = vec![format!("The account \"{}\" is replaced.", outcome.name)];
+            if outcome.name != given {
+                lines.push(format!(
+                    "The account was saved before. The old name \"{}\" stays.",
+                    outcome.name
+                ));
+            }
+            lines
+        }
+    }
+}
+
+/// Close Riot Client and save the active account. Give the exit code of the
+/// program: 0 for a save, 1 for an error.
+pub fn save_active(name: &str) -> i32 {
+    // SAFETY: RoInitialize starts the Windows Runtime for this thread. It
+    // runs before any other Windows Runtime call and before GPUI starts.
+    // An error means that the thread has a mode already, which is fine.
+    let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+
+    let Some(local) = std::env::var_os(config::LOCAL_APP_DATA_VAR).map(PathBuf::from) else {
+        println!("The app cannot find the folder for the local app data.");
+        return 1;
+    };
+    let vault_path = default_vault_path(&local);
+    let vault_exists = vault_path.exists();
+    // A vault that exists opens only with the key that exists. A missing key
+    // then gives an error and not a new key. The first save makes the vault
+    // in this run, so one source that can make the key is correct there. Do
+    // not copy this for a vault that exists: an unlock of such a vault must
+    // use `KeyMode::OpenOnly`.
+    let mode = if vault_exists {
+        KeyMode::OpenOnly
+    } else {
+        KeyMode::CreateIfMissing
+    };
+    let keys = HelloKeySource::new(config::HELLO_KEY_NAME, mode);
+    let vault = Vault::new(keys, FileVaultStore::new(vault_path));
+
+    let riot_config = RiotConfig::default();
+    let files = RiotFiles::from_local_app_data(&local);
+    let lockfile = RiotLockfile::from_local_app_data(&local);
+    let observer = PrintObserver {
+        close_began: Cell::new(false),
+    };
+    let deps = SaveDeps {
+        config: &riot_config,
+        files: &files,
+        lockfile: &lockfile,
+        processes: &ToolhelpProcesses,
+        api: &UreqConnector,
+        clock: &SystemClock,
+        observer: &observer,
+    };
+
+    println!(
+        "This command closes Riot Client. Close the game first. Windows Hello asks for your gesture."
+    );
+    match run_save(&deps, &vault, name) {
+        Ok(outcome) => {
+            for line in outcome_lines(&outcome, name) {
+                println!("{line}");
+            }
+            0
+        }
+        Err(error) => {
+            println!("{error}");
+            if let Some(note) = closed_note(observer.close_began.get(), &error) {
+                println!("{note}");
+            }
+            1
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -62,6 +219,109 @@ mod tests {
     #[test]
     fn an_empty_index_says_that_no_account_is_saved() {
         assert_eq!(list_lines(&[]), vec!["No account is saved.".to_owned()]);
+    }
+
+    #[test]
+    fn each_step_has_a_text() {
+        assert_eq!(
+            step_text(SaveStep::ClosingClient),
+            "The app asks Riot Client to close."
+        );
+        assert_eq!(
+            step_text(SaveStep::WaitingForExit),
+            "The app waits for Riot Client to stop."
+        );
+        assert_eq!(
+            step_text(SaveStep::ReadingFiles),
+            "The app reads the session files."
+        );
+        assert_eq!(step_text(SaveStep::Writing), "The app writes the vault.");
+    }
+
+    #[test]
+    fn the_prompt_text_has_the_numbers() {
+        let text = step_text(SaveStep::UnlockPrompt { prompt: 2, of: 2 });
+        assert!(text.starts_with("Windows Hello prompt 2 of 2 comes now."));
+    }
+
+    #[test]
+    fn the_note_is_only_for_the_errors_after_the_close() {
+        use bladesurge_core::riot::api::{ApiCall, ApiError, ApiErrorKind};
+        use bladesurge_core::riot::files::FilesError;
+        let after = [
+            SaveError::Files(FilesError::TooLarge),
+            SaveError::NoSessionInFile,
+            SaveError::Cancelled,
+            SaveError::Vault(VaultError::Decrypt),
+            SaveError::NameInUse,
+        ];
+        for error in &after {
+            assert!(closed_note(true, error).is_some(), "{error:?}");
+            // The close did not begin: the client runs.
+            assert!(closed_note(false, error).is_none(), "{error:?}");
+        }
+        let unknown = [
+            SaveError::ClientStillRuns,
+            SaveError::Api(ApiError {
+                call: ApiCall::Quit,
+                kind: ApiErrorKind::Other,
+                status: None,
+                os_code: None,
+            }),
+            SaveError::GameOpen,
+            SaveError::InvalidName,
+        ];
+        for error in &unknown {
+            assert!(closed_note(true, error).is_none(), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn the_note_text_says_that_nothing_is_saved() {
+        let note = closed_note(true, &SaveError::NoSessionInFile).expect("note");
+        assert!(note.contains("Riot Client is closed. Nothing is saved."));
+        assert!(note.contains("The session stays in the session file."));
+    }
+
+    #[test]
+    fn an_added_account_has_one_line() {
+        let outcome = SaveOutcome {
+            name: "Main#EUW".to_owned(),
+            kind: SaveKind::Added,
+        };
+        assert_eq!(
+            outcome_lines(&outcome, "Main#EUW"),
+            vec!["The account \"Main#EUW\" is added."]
+        );
+    }
+
+    #[test]
+    fn a_replaced_account_with_the_same_name_has_one_line() {
+        let outcome = SaveOutcome {
+            name: "Main#EUW".to_owned(),
+            kind: SaveKind::Replaced,
+        };
+        assert_eq!(
+            outcome_lines(&outcome, "Main#EUW"),
+            vec!["The account \"Main#EUW\" is replaced."]
+        );
+    }
+
+    #[test]
+    fn a_replaced_account_with_a_different_name_says_that_the_old_name_stays() {
+        let outcome = SaveOutcome {
+            name: "Main#EUW".to_owned(),
+            kind: SaveKind::Replaced,
+        };
+        let lines = outcome_lines(&outcome, "Other");
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].contains("The old name \"Main#EUW\" stays."));
+        assert!(!lines[1].contains("Other"));
+    }
+
+    #[test]
+    fn the_clock_gives_a_time_after_2020() {
+        assert!(SystemClock.now_unix() > 1_577_836_800);
     }
 
     #[test]
