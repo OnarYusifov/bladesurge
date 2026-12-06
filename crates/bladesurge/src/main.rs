@@ -11,10 +11,12 @@
 // The release build has no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cli;
 mod config;
 mod hello;
 mod log;
 mod popup;
+mod selftest;
 mod single_instance;
 mod tray;
 mod vault_file;
@@ -27,6 +29,16 @@ use crate::popup::AppState;
 use crate::tray::TrayEvent;
 
 fn main() {
+    // Read the arguments first. They need no other instance check and no GPUI.
+    match cli::parse(std::env::args().skip(1)) {
+        Ok(cli::Command::RunApp) => {}
+        Ok(cli::Command::VaultSelftest) => std::process::exit(selftest::run()),
+        Err(_) => {
+            eprintln!("{}", cli::USAGE);
+            std::process::exit(2);
+        }
+    }
+
     log("start");
 
     // Keep the guard until the end of the program.
