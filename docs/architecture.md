@@ -30,6 +30,7 @@ The app holds the real code behind these traits. Tests of the core use fakes. Th
 | `config.rs` | The times and the sizes (one place) |
 | `tray.rs` | The tray icon, the menu and the tray events |
 | `popup.rs` | The popup window, its place, and its open and close logic |
+| `log.rs` | The log lines to the standard error output |
 | `single_instance.rs` | The named mutex that allows only one instance |
 
 ## The checks
