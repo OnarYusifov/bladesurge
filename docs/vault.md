@@ -15,7 +15,7 @@ The status of each fact is one of these:
 | 1. Which API | `KeyCredentialManager`. The app signs a challenge and derives the vault key from the signature. The CNG Passport provider needs undocumented properties. |
 | 2. The same key each time | Yes. Onar ran the spike two times on 2026-12-06. The signature is RSA PKCS #1 v1.5 with SHA-256, and the two fingerprints are the same. The Microsoft page says "PSS", which is not correct for this PC. |
 | 3. `UserConsentVerifier` | The design does not use it. |
-| 4. Rust package | `windows` 0.101 (Microsoft). |
+| 4. Rust package | `windows` 0.62 (Microsoft). It is the version of the GPUI tree. The spike used 0.101. |
 | 5. Known tools | KeePassXC, KeePassWinHello and Chromium. The defects are in the section "Known tools". |
 | 6. A PIN change, a reset | A PIN change and a new fingerprint keep the key. A reset of Windows Hello deletes the key. Then Onar saves the sessions again. |
 | 7. The prompt text | The app cannot set the text with `RequestSignAsync`. A text does not prove the caller, because malware can set the same text. |
@@ -100,9 +100,9 @@ If the signature is PSS, the design changes to plan B: the CNG Passport provider
 
 ## 4. The Rust package
 
-- `windows` 0.101.0, the official Microsoft crate ([windows-rs]). The spike uses it.
-- The features: `Security_Credentials`, `Security_Cryptography`, `Security_Cryptography_Core`, `Storage_Streams`, `Foundation`, `Foundation_Metadata`, `Win32_System_WinRT`, `Win32_Security_Cryptography`, `Win32_UI_WindowsAndMessaging`.
-- `windows-future` 0.101.0 gives `join()`, which waits for an `IAsyncOperation`.
+- `windows` 0.62, the official Microsoft crate ([windows-rs]). The app uses this version because the GPUI tree uses it. The spike used 0.101.0.
+- The features of the app: `Foundation`, `Security_Credentials`, `Security_Cryptography`, `Storage_Streams`, `Win32_System_WinRT` and `Win32_UI_WindowsAndMessaging`, with the other `Win32` features that the tray code needs.
+- `windows-future` gives `IAsyncOperation::join()`, which waits for the operation. The app uses it through the `windows` crate.
 - `IBufferByteAccess` gives the bytes of the signature buffer without a copy. The app can then write zeros over the buffer.
 
 ## 5. Known tools
@@ -200,7 +200,7 @@ The associated data is all bytes before the nonce. The HKDF salt is the challeng
 ### The key in memory
 
 1. One click on LoL or VAL starts one switch.
-2. One gesture gives the signature. The app derives the key and writes zeros over the signature buffer (`IBufferByteAccess`, then `zeroize`).
+2. One gesture gives the signature. The app derives the key from the signature buffer in place (`IBufferByteAccess`, no copy). Then `zeroize` writes zeros over the buffer.
 3. The app decrypts the vault into a buffer of type `Zeroizing<Vec<u8>>`.
 4. The app writes the session of the selected account to the session file of Riot Client.
 5. The app drops the key and the plain text. `zeroize` writes zeros over them.
@@ -210,6 +210,7 @@ If Onar must sign in by hand (a dead session), the app asks for a gesture again 
 The limits of the erase:
 
 - `zeroize` erases only the memory of Bladesurge. Windows Hello and the WinRT runtime can keep their own copies. The app cannot erase them.
+- Packages and the compiler can leave copies on the stack that the app cannot erase. `hkdf` drops its intermediate key and its last block without an erase. For a 32-byte output, this block is the vault key. A move of the AES key schedule can also leave a copy. These copies stay until other data writes over them.
 - Windows can write memory to the page file or to the hibernation file. `VirtualLock` lowers this risk for small buffers. A later issue can add it.
 - A crash dump can contain the key. The app can turn off the crash dumps of Windows Error Reporting for its process.
 
