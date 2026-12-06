@@ -5,8 +5,8 @@
 //! the vault with a key credential, and the core derives the vault key from
 //! the signature. The design is in `docs/vault.md`.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, atomic};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -21,6 +21,7 @@ use windows::Storage::Streams::IBuffer;
 use windows::Win32::System::WinRT::IBufferByteAccess;
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow};
 use windows::core::{HSTRING, Interface, w};
+use zeroize::Zeroize;
 
 /// How often the helper looks for the prompt window.
 const PROMPT_POLL: Duration = Duration::from_millis(100);
@@ -28,11 +29,19 @@ const PROMPT_POLL: Duration = Duration::from_millis(100);
 const PROMPT_POLL_COUNT: u32 = 40;
 
 /// What to do when the Windows Hello key does not exist.
+///
+/// Use `OpenOnly` for each unlock of a vault that exists. Use
+/// `CreateIfMissing` only for a new vault. If the key is lost (for example
+/// after a reset of Windows Hello), `CreateIfMissing` makes a new key with no
+/// notice. The new key cannot open the old vault, so the unlock gives
+/// `Decrypt` and not `KeyMissing`. `OpenOnly` gives `KeyMissing`, and the app
+/// can then tell the user that the vault key is lost.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyMode {
-    /// A missing key gives `KeySourceError::KeyMissing`.
+    /// A missing key gives `KeySourceError::KeyMissing`. Use it to unlock a
+    /// vault that exists.
     OpenOnly,
-    /// Make the key if it does not exist. Use it for a new vault.
+    /// Make the key if it does not exist. Use it only for a new vault.
     CreateIfMissing,
 }
 
@@ -41,6 +50,11 @@ pub enum KeyMode {
 /// `derive_key` blocks the calling thread until the user answers the prompt.
 /// The UI must call it from a background thread, not from the UI thread
 /// (this comes with issue #10). The type is `Send` and `Sync`.
+///
+/// The mode is fixed when the source is made. Do not use one
+/// `CreateIfMissing` source for both `create()` and `unlock()`. Make a
+/// `CreateIfMissing` source for `create()` of a new vault, and an `OpenOnly`
+/// source for each `unlock()`. See [`KeyMode`] for the reason.
 #[derive(Clone, Debug)]
 pub struct HelloKeySource {
     key_name: String,
@@ -169,18 +183,9 @@ fn with_buffer_bytes<T>(
     // this thread, and the WinRT code does not use the buffer now.
     let bytes = unsafe { std::slice::from_raw_parts_mut(pointer, length) };
     let value = use_bytes(bytes);
-    wipe(bytes);
+    // `zeroize` writes volatile zeros, so the compiler does not remove them.
+    bytes.zeroize();
     Ok(value)
-}
-
-/// Write zeros over the bytes. The writes are volatile, so the compiler does
-/// not remove them.
-fn wipe(bytes: &mut [u8]) {
-    for byte in bytes.iter_mut() {
-        // SAFETY: The pointer comes from a valid mutable reference.
-        unsafe { std::ptr::write_volatile(byte, 0) };
-    }
-    atomic::compiler_fence(Ordering::SeqCst);
 }
 
 /// A helper thread that brings the Windows Hello prompt to the front.
@@ -279,9 +284,12 @@ mod tests {
     }
 
     #[test]
-    fn wipe_writes_zeros() {
-        let mut bytes = [0xAB_u8; 16];
-        wipe(&mut bytes);
-        assert_eq!(bytes, [0_u8; 16]);
+    fn the_buffer_is_zero_after_the_use() {
+        // A synthetic buffer. This test shows no prompt and uses no key.
+        let buffer = CryptographicBuffer::CreateFromByteArray(&[0xAB_u8; 16]).expect("buffer");
+        let seen = with_buffer_bytes(&buffer, |bytes| bytes.to_vec()).expect("first use");
+        assert_eq!(seen, vec![0xAB_u8; 16]);
+        let after = with_buffer_bytes(&buffer, |bytes| bytes.to_vec()).expect("second use");
+        assert_eq!(after, vec![0_u8; 16]);
     }
 }

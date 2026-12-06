@@ -13,6 +13,7 @@ gpui = { git = "https://github.com/zed-industries/zed", rev = "344bcda06a4212414
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "344bcda06a42124147911e689684d48a8853ef6b" }
 tray-icon = "0.28"
 futures = "0.3"
+zeroize = "1"
 windows = { version = "0.62", features = [
     "Foundation",
     "Security_Credentials",
