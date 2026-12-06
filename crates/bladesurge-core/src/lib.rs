@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod riot;
 pub mod vault;
 
 /// The name of the app.
