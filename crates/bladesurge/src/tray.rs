@@ -1,6 +1,7 @@
 //! The tray icon, its native menu and the events from them.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use futures::channel::mpsc;
 use tray_icon::{
@@ -14,6 +15,8 @@ use crate::log::log;
 /// An event from the tray thread callbacks to the GPUI foreground task.
 #[derive(Debug)]
 pub enum TrayEvent {
+    /// The user pressed the left button on the icon. The time is from the tray callback.
+    LeftDown(Instant),
     /// The user clicked the icon with the left button. The rect is the place of the icon.
     LeftClick(tray_icon::Rect),
     /// The user selected "Quit" in the menu.
@@ -30,11 +33,15 @@ pub fn create(sender: mpsc::UnboundedSender<TrayEvent>) -> Result<TrayIcon, tray
         if let TrayIconEvent::Click {
             rect,
             button: MouseButton::Left,
-            button_state: MouseButtonState::Up,
+            button_state,
             ..
         } = event
         {
-            let _ = click_sender.unbounded_send(TrayEvent::LeftClick(rect));
+            let event = match button_state {
+                MouseButtonState::Down => TrayEvent::LeftDown(Instant::now()),
+                MouseButtonState::Up => TrayEvent::LeftClick(rect),
+            };
+            let _ = click_sender.unbounded_send(event);
         }
     }));
 
