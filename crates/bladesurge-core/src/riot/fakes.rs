@@ -2,12 +2,19 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::time::Duration;
 
 use zeroize::Zeroizing;
 
+use super::api::{
+    ApiCall, ApiConnector, ApiError, Puuid, RiotClientApi, SessionKind, SessionState,
+};
 use super::files::{FileError, FileErrorKind, SaveRoot, SessionFileSource};
-use super::process::Clock;
+use super::lockfile::{LockfilePassword, LockfileSource};
+use super::process::{Clock, ProcessError, ProcessInfo, ProcessSource};
+use super::save::{SaveObserver, SaveStep};
+use crate::vault::{CHALLENGE_LEN, KeySource, KeySourceError, StoreError, VaultKey, VaultStore};
 
 /// A clock that does not wait. It counts the pauses.
 #[derive(Default)]
@@ -106,5 +113,142 @@ impl SessionFileSource for FakeFiles {
             }),
             Some(bytes) => Ok(Zeroizing::new(bytes.clone())),
         }
+    }
+}
+
+/// A process list that the test and the fake API share.
+#[derive(Clone, Default)]
+pub(crate) struct FakeProcesses(pub(crate) Rc<RefCell<Vec<ProcessInfo>>>);
+
+impl ProcessSource for FakeProcesses {
+    fn list(&self) -> Result<Vec<ProcessInfo>, ProcessError> {
+        Ok(self.0.borrow().clone())
+    }
+}
+
+/// A lockfile in memory.
+#[derive(Default)]
+pub(crate) struct FakeLockfile(pub(crate) RefCell<Option<String>>);
+
+impl LockfileSource for FakeLockfile {
+    fn read(&self) -> Result<Option<Zeroizing<String>>, FileError> {
+        Ok(self.0.borrow().clone().map(Zeroizing::new))
+    }
+}
+
+/// The script of a fake Riot Client.
+pub(crate) struct ApiScript {
+    pub(crate) state: Cell<SessionState>,
+    pub(crate) puuid: RefCell<String>,
+    pub(crate) connects: Cell<u32>,
+    pub(crate) quits: Cell<u32>,
+    /// A quit stops the client processes, if this is true.
+    pub(crate) quit_stops_client: Cell<bool>,
+    pub(crate) processes: FakeProcesses,
+}
+
+impl ApiScript {
+    pub(crate) fn new(processes: FakeProcesses, puuid: &str) -> Rc<Self> {
+        Rc::new(Self {
+            state: Cell::new(SessionState {
+                kind: SessionKind::Authenticated,
+                persist_login: true,
+            }),
+            puuid: RefCell::new(puuid.to_owned()),
+            connects: Cell::new(0),
+            quits: Cell::new(0),
+            quit_stops_client: Cell::new(true),
+            processes,
+        })
+    }
+}
+
+pub(crate) struct FakeConnector(pub(crate) Rc<ApiScript>);
+
+struct FakeApi(Rc<ApiScript>);
+
+impl ApiConnector for FakeConnector {
+    fn connect<'a>(
+        &'a self,
+        _port: u16,
+        _password: &LockfilePassword,
+    ) -> Result<Box<dyn RiotClientApi + 'a>, ApiError> {
+        self.0.connects.set(self.0.connects.get() + 1);
+        Ok(Box::new(FakeApi(Rc::clone(&self.0))))
+    }
+}
+
+impl RiotClientApi for FakeApi {
+    fn session_state(&self) -> Result<SessionState, ApiError> {
+        Ok(self.0.state.get())
+    }
+
+    fn active_puuid(&self) -> Result<Puuid, ApiError> {
+        Puuid::parse(&self.0.puuid.borrow()).map_err(|_| ApiError {
+            call: ApiCall::ActivePuuid,
+            kind: super::api::ApiErrorKind::BadAnswer,
+            status: None,
+            os_code: None,
+        })
+    }
+
+    fn quit(&self) -> Result<(), ApiError> {
+        self.0.quits.set(self.0.quits.get() + 1);
+        if self.0.quit_stops_client.get() {
+            self.0.processes.0.borrow_mut().clear();
+        }
+        Ok(())
+    }
+}
+
+/// An observer that records the steps.
+#[derive(Default)]
+pub(crate) struct RecordingObserver(pub(crate) RefCell<Vec<SaveStep>>);
+
+impl SaveObserver for RecordingObserver {
+    fn step(&self, step: SaveStep) {
+        self.0.borrow_mut().push(step);
+    }
+}
+
+/// A key source that counts the calls. One call is one gesture.
+pub(crate) struct FakeKeys {
+    key: [u8; 32],
+    pub(crate) calls: Cell<u32>,
+    pub(crate) error: Cell<Option<KeySourceError>>,
+}
+
+impl FakeKeys {
+    pub(crate) fn new() -> Self {
+        Self {
+            key: [0x11; 32],
+            calls: Cell::new(0),
+            error: Cell::new(None),
+        }
+    }
+}
+
+impl KeySource for FakeKeys {
+    fn derive_key(&self, _challenge: &[u8; CHALLENGE_LEN]) -> Result<VaultKey, KeySourceError> {
+        self.calls.set(self.calls.get() + 1);
+        match self.error.get() {
+            Some(error) => Err(error),
+            None => Ok(VaultKey::new(&self.key)),
+        }
+    }
+}
+
+/// A vault file in memory.
+#[derive(Default)]
+pub(crate) struct MemStore(pub(crate) RefCell<Option<Vec<u8>>>);
+
+impl VaultStore for MemStore {
+    fn read(&self) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(self.0.borrow().clone())
+    }
+
+    fn write(&self, bytes: &[u8]) -> Result<(), StoreError> {
+        *self.0.borrow_mut() = Some(bytes.to_vec());
+        Ok(())
     }
 }
