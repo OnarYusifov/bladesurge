@@ -55,6 +55,14 @@ All decisions, with the date, the reason and the issue. **Default** means that C
 | The question in the LoL client phases (#6) | Bladesurge also asks before a close in the phases ReadyCheck, ChampSelect, GameStart, InProgress, Reconnect and CheckedIntoTournament. The lobby closes with no question | A close in a ready check or a champion select costs a dodge. No match process runs at that time. |
 | The session in plain text (#3) | The session of the active account stays in the session file of Riot Client until the next switch. Bladesurge moves it to the vault only at a switch | The simplest design. The shortcut of Riot Client continues to work for the last account. Onar knows that a program of the same Windows user can read the file during that time. |
 
+## Onar decided (2026-12-06, the results of the spikes)
+
+| Topic | Decision | Reason |
+|---|---|---|
+| Vault unlock (#5) | Windows Hello with `KeyCredentialManager`. The condition of the first interview is satisfied | Onar ran the spike two times. The signature is RSA PKCS #1 v1.5 with SHA-256, and the two key fingerprints are the same. The design is in `docs/vault.md`. |
+| Tray and popup (#4) | Rust with GPUI is confirmed | Onar saw the spike: a click on the tray icon opens the popup, and a click in another place closes it. |
+| Merge of #17 and #19 | Claude merged the two docs PRs | Onar gave the instruction for these two PRs on 2026-12-06. The rule that Onar merges all other PRs stays. |
+
 ## Defaults (2026-12-06)
 
 | Topic | Default | Reason |

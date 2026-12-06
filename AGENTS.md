@@ -16,9 +16,9 @@ Bladesurge is a small tray app for Windows. It switches the Riot account in Riot
 | Topic | Decision | Issue |
 |---|---|---|
 | Users | Only Onar, on one PC. A release for other persons can come later | #1 |
-| Stack | Rust with GPUI. The tray icon comes from the `tray-icon` crate, if the research proves that it works | #4 |
+| Stack | Rust with GPUI. The tray icon comes from the `tray-icon` crate. The spike of #4 proved that they work together | #4 |
 | Sign-in | The app restores a saved session. It never stores and never types a password | #3 |
-| Vault | The sessions are encrypted. Windows Hello releases the key, if the research proves that it works. If not, a PIN with a key that is bound to this PC | #5 |
+| Vault | The sessions are encrypted with AES-256-GCM. Only a Windows Hello gesture gives the key (`KeyCredentialManager`). The design is in `docs/vault.md` | #5 |
 | Tray flow | Each account row has a LoL button and a VAL button. One click, one unlock, then the game starts | #1 |
 | Game open at a switch | The app asks before it closes a game, only when a match or a champion select can be in progress | #6 |
 | Local API | The app uses the local API of Riot Client for a clean close, the identity of the account and the result of a restore | #3 |
@@ -76,7 +76,8 @@ The build, test and lint commands come with the Rust workspace in #7.
 | `docs/decisions.md` | All decisions, with the date, the reason and the issue |
 | `docs/glossary.md` | The words that the docs and the code use |
 | `docs/riot-session.md` | How Riot Client keeps a session, the local API, the processes, and the sequences of a save and a restore |
-| `docs/architecture.md` | The system design (after the research issues #3, #4 and #5) |
+| `docs/vault.md` | The vault key from Windows Hello, the cipher, the file format, the fallback and the threat model |
+| `docs/architecture.md` | The system design (comes with #7) |
 | `DESIGN.md` | The visual design and the screens (after #11) |
 | `.claude/agents/` | The Claude agent roles: lead, worker, reviewer, Explore, test-runner. The workflow is in `CLAUDE.md` |
 
