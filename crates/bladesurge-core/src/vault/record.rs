@@ -88,9 +88,12 @@ pub(crate) struct RecordOut<'a> {
     pub saved_at: u64,
 }
 
+/// The strings are `Zeroizing`, so each error path of the decoding also
+/// erases them.
 #[derive(Deserialize)]
 pub(crate) struct FileIn {
-    pub path: String,
+    #[serde(deserialize_with = "deserialize_string")]
+    pub path: Zeroizing<String>,
     #[serde(deserialize_with = "deserialize_bytes")]
     pub bytes: Zeroizing<Vec<u8>>,
 }
@@ -98,7 +101,8 @@ pub(crate) struct FileIn {
 #[derive(Deserialize)]
 pub(crate) struct RecordIn {
     pub id: AccountId,
-    pub puuid: String,
+    #[serde(deserialize_with = "deserialize_string")]
+    pub puuid: Zeroizing<String>,
     pub files: Vec<FileIn>,
     pub saved_at: u64,
 }
@@ -109,15 +113,16 @@ impl RecordIn {
         let files = self
             .files
             .into_iter()
-            .map(|file| SessionFile {
-                path: file.path,
+            .map(|mut file| SessionFile {
+                path: std::mem::take(&mut *file.path),
                 bytes: file.bytes,
             })
             .collect();
+        let mut puuid = self.puuid;
         (
             self.id,
             Session {
-                puuid: self.puuid,
+                puuid: std::mem::take(&mut *puuid),
                 files,
                 saved_at: self.saved_at,
             },
@@ -151,4 +156,28 @@ fn deserialize_bytes<'de, D: Deserializer<'de>>(
     }
 
     deserializer.deserialize_bytes(BytesVisitor)
+}
+
+/// Read a string into a `Zeroizing` string of the exact size.
+/// The drop of the value erases it, also on an error path.
+fn deserialize_string<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Zeroizing<String>, D::Error> {
+    struct StringVisitor;
+
+    impl Visitor<'_> for StringVisitor {
+        type Value = Zeroizing<String>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a string")
+        }
+
+        fn visit_str<E: de::Error>(self, text: &str) -> Result<Self::Value, E> {
+            let mut string = String::with_capacity(text.len());
+            string.push_str(text);
+            Ok(Zeroizing::new(string))
+        }
+    }
+
+    deserializer.deserialize_str(StringVisitor)
 }

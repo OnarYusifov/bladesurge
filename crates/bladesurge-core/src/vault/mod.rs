@@ -144,6 +144,9 @@ impl<K: KeySource, S: VaultStore> Vault<K, S> {
     }
 
     /// Read the index. It needs no key and gives no gesture.
+    ///
+    /// The rows are not authenticated before an unlock. Do not trust them for
+    /// a security decision. The unlock checks them against the records.
     pub fn read_index(&self) -> Result<Vec<IndexEntry>, VaultError> {
         let bytes = self.store.read()?.ok_or(VaultError::NoVault)?;
         let layout = format::parse(&bytes)?;
@@ -166,8 +169,10 @@ impl<K: KeySource, S: VaultStore> Vault<K, S> {
 
     /// Open the vault. It uses one key call.
     ///
-    /// A malformed file gives an error before the key call, so no gesture is
-    /// asked for a file that cannot be opened.
+    /// A file with a damaged structure gives an error before the key call, so
+    /// no gesture is asked for it. A cut inside the ciphertext or a changed
+    /// index passes the structure check and fails at the decryption, after the
+    /// gesture.
     pub fn unlock(&self) -> Result<UnlockedVault, VaultError> {
         // The file buffer is decrypted in place, so it holds plain text.
         let mut bytes = Zeroizing::new(self.store.read()?.ok_or(VaultError::NoVault)?);
