@@ -11,7 +11,7 @@ use tray_icon::TrayIcon;
 
 use bladesurge_core::APP_NAME;
 
-use crate::config::{POPUP_HEIGHT, POPUP_WIDTH, REOPEN_GUARD, SCREEN_MARGIN};
+use crate::config::{POPUP_HEIGHT, POPUP_WIDTH, PRESS_MARGIN, REOPEN_GUARD, SCREEN_MARGIN};
 use crate::log::log;
 
 /// The global state of the app: the tray icon and the popup.
@@ -20,6 +20,7 @@ pub struct AppState {
     pub tray: Option<TrayIcon>,
     popup: Option<WindowHandle<Popup>>,
     closed_at: Option<Instant>,
+    pressed_at: Option<Instant>,
 }
 
 impl AppState {
@@ -28,6 +29,7 @@ impl AppState {
             tray: Some(tray),
             popup: None,
             closed_at: None,
+            pressed_at: None,
         }
     }
 }
@@ -51,17 +53,38 @@ impl Render for Popup {
     }
 }
 
+/// Records the time of the left mouse-down on the tray icon.
+pub fn note_press(at: Instant, cx: &mut App) {
+    cx.global_mut::<AppState>().pressed_at = Some(at);
+}
+
+/// Decides if a click on the tray icon opens the popup. The popup is closed.
+///
+/// The popup closes by focus loss at the mouse-down on the icon, and the
+/// click ends at the mouse-up. The click does not open the popup when the
+/// popup closed at or after the mouse-down (with a small margin before it).
+/// When no mouse-down is known, the click does not open the popup when the
+/// close was less than `REOPEN_GUARD` ago. The guard also applies when the
+/// mouse-down is known.
+fn should_open(pressed_at: Option<Instant>, closed_at: Option<Instant>, now: Instant) -> bool {
+    let Some(closed_at) = closed_at else {
+        return true;
+    };
+    if pressed_at.is_some_and(|pressed_at| closed_at + PRESS_MARGIN >= pressed_at) {
+        return false;
+    }
+    now.saturating_duration_since(closed_at) >= REOPEN_GUARD
+}
+
 /// Opens the popup, or closes it when it is open. Called on a click of the user.
 pub fn toggle(rect: tray_icon::Rect, cx: &mut App) {
-    let state = cx.global::<AppState>();
+    let state = cx.global_mut::<AppState>();
+    let pressed_at = state.pressed_at.take();
     if state.popup.is_some() {
         close(cx);
         return;
     }
-    if state
-        .closed_at
-        .is_some_and(|closed_at| closed_at.elapsed() < REOPEN_GUARD)
-    {
+    if !should_open(pressed_at, state.closed_at, Instant::now()) {
         log("click ignored: the popup closed by focus loss on this click");
         return;
     }
@@ -224,4 +247,61 @@ fn monitor_scale(x: f64, y: f64) -> f32 {
         return 1.0;
     }
     dpi_x as f32 / 96.0
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    fn ms(base: Instant, milliseconds: u64) -> Instant {
+        base + Duration::from_millis(milliseconds)
+    }
+
+    #[test]
+    fn fast_click_on_open_popup_does_not_reopen() {
+        let base = Instant::now();
+        // The press and the close are together. The release is 80 ms later.
+        assert!(!should_open(Some(base), Some(ms(base, 5)), ms(base, 80)));
+    }
+
+    #[test]
+    fn slow_click_on_open_popup_does_not_reopen() {
+        let base = Instant::now();
+        // The user holds the button for 0.5 s.
+        assert!(!should_open(Some(base), Some(ms(base, 5)), ms(base, 500)));
+    }
+
+    #[test]
+    fn close_just_before_the_press_does_not_reopen() {
+        let base = Instant::now();
+        // The focus loss comes a moment before the tray event.
+        assert!(!should_open(Some(ms(base, 10)), Some(base), ms(base, 600)));
+    }
+
+    #[test]
+    fn click_after_an_old_close_opens() {
+        let base = Instant::now();
+        // The popup closed 2 s before the press.
+        assert!(should_open(
+            Some(ms(base, 2000)),
+            Some(base),
+            ms(base, 2080)
+        ));
+    }
+
+    #[test]
+    fn click_without_a_recorded_close_opens() {
+        let base = Instant::now();
+        assert!(should_open(Some(base), None, ms(base, 80)));
+        assert!(should_open(None, None, base));
+    }
+
+    #[test]
+    fn guard_applies_when_no_press_was_seen() {
+        let base = Instant::now();
+        assert!(!should_open(None, Some(base), ms(base, 100)));
+        assert!(should_open(None, Some(base), ms(base, 2000)));
+    }
 }

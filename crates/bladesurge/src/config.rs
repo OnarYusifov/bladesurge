@@ -11,6 +11,9 @@ pub const SCREEN_MARGIN: f32 = 8.0;
 /// A click on the icon closes the popup by focus loss first. A click that
 /// comes in this time after a close does not open the popup again.
 pub const REOPEN_GUARD: Duration = Duration::from_millis(400);
+/// The focus loss can come a moment before the tray event of the mouse-down.
+/// A close this much before the mouse-down still counts as a close by this click.
+pub const PRESS_MARGIN: Duration = Duration::from_millis(100);
 /// The text of the tooltip of the tray icon.
 pub const TOOLTIP: &str = "Bladesurge";
 /// The name of the mutex that makes sure that only one instance runs.

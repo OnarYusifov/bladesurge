@@ -61,6 +61,7 @@ fn main() {
 async fn run_event_loop(mut receiver: mpsc::UnboundedReceiver<TrayEvent>, cx: &mut AsyncApp) {
     while let Some(event) = receiver.next().await {
         match event {
+            TrayEvent::LeftDown(at) => cx.update(|cx| popup::note_press(at, cx)),
             TrayEvent::LeftClick(rect) => cx.update(|cx| popup::toggle(rect, cx)),
             TrayEvent::Quit => {
                 cx.update(|cx| {
