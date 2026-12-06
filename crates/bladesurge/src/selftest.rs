@@ -139,6 +139,9 @@ pub fn run() -> i32 {
     let _ = std::fs::remove_file(&path);
     println!("Vault self-test. The test file is in the temp folder. It is not the real vault.");
 
+    // The self-test makes its vault new in this run, so one source that can
+    // make the key is correct here. Do not copy this for a vault that exists:
+    // an unlock of such a vault must use `KeyMode::OpenOnly`.
     let keys = HelloKeySource::new(config::HELLO_KEY_NAME, KeyMode::CreateIfMissing);
     let outcome = match keys.key_exists() {
         Err(error) => Err(Failure {

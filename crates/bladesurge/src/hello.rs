@@ -183,7 +183,7 @@ fn with_buffer_bytes<T>(
     // this thread, and the WinRT code does not use the buffer now.
     let bytes = unsafe { std::slice::from_raw_parts_mut(pointer, length) };
     let value = use_bytes(bytes);
-    // `zeroize` writes volatile zeros, so the compiler does not remove them.
+    // `zeroize` writes the zeros in a way that the compiler cannot remove.
     bytes.zeroize();
     Ok(value)
 }
