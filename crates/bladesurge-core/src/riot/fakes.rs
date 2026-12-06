@@ -117,21 +117,61 @@ impl SessionFileSource for FakeFiles {
 }
 
 /// A process list that the test and the fake API share.
+///
+/// The second field is a list of changes. Call number `n` (from 1) of
+/// `list` first adds the processes of the change for `n`, if there is one.
 #[derive(Clone, Default)]
-pub(crate) struct FakeProcesses(pub(crate) Rc<RefCell<Vec<ProcessInfo>>>);
+pub(crate) struct FakeProcesses(
+    pub(crate) Rc<RefCell<Vec<ProcessInfo>>>,
+    pub(crate) Rc<RefCell<Vec<(u32, ProcessInfo)>>>,
+    Rc<Cell<u32>>,
+);
+
+impl FakeProcesses {
+    /// Add a process just before call number `call` of `list`.
+    pub(crate) fn start_at_call(&self, call: u32, process: ProcessInfo) {
+        self.1.borrow_mut().push((call, process));
+    }
+
+    /// The number of calls of `list`.
+    pub(crate) fn calls(&self) -> u32 {
+        self.2.get()
+    }
+}
 
 impl ProcessSource for FakeProcesses {
     fn list(&self) -> Result<Vec<ProcessInfo>, ProcessError> {
+        let call = self.2.get() + 1;
+        self.2.set(call);
+        let starting: Vec<ProcessInfo> = self
+            .1
+            .borrow()
+            .iter()
+            .filter(|(at, _)| *at == call)
+            .map(|(_, process)| process.clone())
+            .collect();
+        self.0.borrow_mut().extend(starting);
         Ok(self.0.borrow().clone())
     }
 }
 
 /// A lockfile in memory.
+///
+/// If the second field holds a script, the lockfile is gone after the first
+/// quit of that script. This is what a clean close of Riot Client does.
 #[derive(Default)]
-pub(crate) struct FakeLockfile(pub(crate) RefCell<Option<String>>);
+pub(crate) struct FakeLockfile(
+    pub(crate) RefCell<Option<String>>,
+    pub(crate) RefCell<Option<Rc<ApiScript>>>,
+);
 
 impl LockfileSource for FakeLockfile {
     fn read(&self) -> Result<Option<Zeroizing<String>>, FileError> {
+        if let Some(script) = self.1.borrow().as_ref()
+            && script.quits.get() > 0
+        {
+            return Ok(None);
+        }
         Ok(self.0.borrow().clone().map(Zeroizing::new))
     }
 }
@@ -145,6 +185,11 @@ pub(crate) struct ApiScript {
     /// A quit stops the client processes, if this is true.
     pub(crate) quit_stops_client: Cell<bool>,
     pub(crate) processes: FakeProcesses,
+    /// The error of the session call, if there is one.
+    pub(crate) session_error: Cell<Option<ApiError>>,
+    /// The error of the quit call, if there is one. The quit still stops the
+    /// client processes if `quit_stops_client` is true.
+    pub(crate) quit_error: Cell<Option<ApiError>>,
 }
 
 impl ApiScript {
@@ -159,6 +204,8 @@ impl ApiScript {
             quits: Cell::new(0),
             quit_stops_client: Cell::new(true),
             processes,
+            session_error: Cell::new(None),
+            quit_error: Cell::new(None),
         })
     }
 }
@@ -180,6 +227,9 @@ impl ApiConnector for FakeConnector {
 
 impl RiotClientApi for FakeApi {
     fn session_state(&self) -> Result<SessionState, ApiError> {
+        if let Some(error) = self.0.session_error.get() {
+            return Err(error);
+        }
         Ok(self.0.state.get())
     }
 
@@ -197,7 +247,10 @@ impl RiotClientApi for FakeApi {
         if self.0.quit_stops_client.get() {
             self.0.processes.0.borrow_mut().clear();
         }
-        Ok(())
+        match self.0.quit_error.get() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 }
 
