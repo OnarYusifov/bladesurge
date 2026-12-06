@@ -20,9 +20,10 @@ Bladesurge is a small tray app for Windows. It switches the Riot account in Riot
 | Sign-in | The app restores a saved session. It never stores and never types a password | #3 |
 | Vault | The sessions are encrypted. Windows Hello releases the key, if the research proves that it works. If not, a PIN with a key that is bound to this PC | #5 |
 | Tray flow | Each account row has a LoL button and a VAL button. One click, one unlock, then the game starts | #1 |
+| Game open at a switch | The app asks before it closes a game, only when a match can be in progress | #6 |
 | Dead session | Onar signs in by hand. The app saves the new session over the old one | #1 |
-| LoL settings | One shared set of the settings files stays read-only. A toggle in the tray unlocks it | #1 |
-| Design | Minimal and clean. No eyebrow text | #11 |
+| LoL settings | One shared set of the settings files stays read-only. A toggle in the tray unlocks it, until League of Legends closes | #14 |
+| Design | Minimal and clean. No eyebrow text. Dark only, a dense monochrome command panel, game icons on the buttons | #11 |
 | Delivery | One PR for each issue, rebase merge only. No CI | #1 |
 
 ## When to stop and when to choose

@@ -34,6 +34,19 @@ All decisions, with the date, the reason and the issue. **Default** means that C
 | CI/CD | No CI/CD in the repo. The checks run on the PC of Onar | The same as `valstats`. One user, one PC. |
 | Attribution | No Claude attribution in commits and PRs | The same as `valstats`. |
 
+## Onar decided (2026-12-06, the second interview)
+
+| Topic | Decision | Reason |
+|---|---|---|
+| A game is open at a switch (#6) | Bladesurge asks one question before it closes a game: "A game is open. Close it and switch?" | A wrong click during a match must not close the match. An exit from a match can give a penalty. |
+| When the question comes (#6) | Only when a match can be in progress: when the match process of League of Legends runs, and each time VALORANT is open. The LoL client in the lobby closes with no question | League of Legends has a different process for the match. VALORANT has one process for the menu and the match. |
+| Research plans (#3, #4, #5) | Approved (gate 1) | Onar read the plans in the interview. |
+| Research run mode | #3 runs in the main session. #4 and #5 run as two Orca workers, each in its own worktree | #3 needs Onar for the tests with a real account. #4 and #5 are independent. |
+| Design: the theme (#11) | Dark only | Onar's choice. |
+| Design: the feel (#11) | A command panel: dense and monochrome, tight rows, one neutral palette, almost no colour | Onar's choice. The design directions start here. |
+| Design: the game buttons (#11) | The game icons, with no text | Onar's choice. The icons are artwork of Riot. A release for other persons needs a new decision. |
+| LoL settings: the lock after an unlock (#14) | Bladesurge locks the settings files again when League of Legends closes | The lock cannot be forgotten. |
+
 ## Defaults (2026-12-06)
 
 | Topic | Default | Reason |
