@@ -20,7 +20,8 @@ Bladesurge is a small tray app for Windows. It switches the Riot account in Riot
 | Sign-in | The app restores a saved session. It never stores and never types a password | #3 |
 | Vault | The sessions are encrypted. Windows Hello releases the key, if the research proves that it works. If not, a PIN with a key that is bound to this PC | #5 |
 | Tray flow | Each account row has a LoL button and a VAL button. One click, one unlock, then the game starts | #1 |
-| Game open at a switch | The app asks before it closes a game, only when a match can be in progress | #6 |
+| Game open at a switch | The app asks before it closes a game, only when a match or a champion select can be in progress | #6 |
+| Local API | The app uses the local API of Riot Client for a clean close, the identity of the account and the result of a restore | #3 |
 | Dead session | Onar signs in by hand. The app saves the new session over the old one | #1 |
 | LoL settings | One shared set of the settings files stays read-only. A toggle in the tray unlocks it, until League of Legends closes | #14 |
 | Design | Minimal and clean. No eyebrow text. Dark only, a dense monochrome command panel, game icons on the buttons | #11 |
@@ -37,7 +38,8 @@ Bladesurge is a small tray app for Windows. It switches the Riot account in Riot
 
 - **Session data is a secret.** A session gives full access to a Riot account. Session data never goes into the repo, an issue, a PR, a log, a test or the context of an agent. An agent can read the key names of the Riot session file. An agent must not read the values.
 - **Live accounts.** Do not stop Riot Client or a game on the PC of Onar without an approval in the session. Do not switch the account without an approval. A match can be in progress.
-- **The games.** The games run the Vanguard anti-cheat. Bladesurge does no code injection, no memory reads, no debugger and no input automation. It only stops processes, reads and writes the local files of Riot Client, and starts Riot Client with launch arguments.
+- **The games.** The games run the Vanguard anti-cheat. Bladesurge does no code injection, no memory reads, no debugger and no input automation. It only stops processes, reads and writes the local files of Riot Client, uses the local API of Riot Client and of the LoL client, and starts Riot Client with launch arguments. It never stops Vanguard.
+- **The token change.** Riot Client changes its tokens while it runs. An old copy of a session can be dead. Close the client cleanly and save the outgoing account at each switch. See `docs/riot-session.md` section 6.
 - **Riot Client changes.** Riot does not document the session file. An update of Riot Client can change it. Keep the knowledge of the file format in one module. Tests use synthetic files.
 - **Account names.** Do not write the Riot ID of an account in the code, the docs or an issue. Examples use synthetic names, such as `Main#EUW`.
 - **Stack.** Rust with GPUI is decided. Each other package comes with an issue. Do not add a package without an issue.
@@ -73,7 +75,7 @@ The build, test and lint commands come with the Rust workspace in #7.
 |---|---|
 | `docs/decisions.md` | All decisions, with the date, the reason and the issue |
 | `docs/glossary.md` | The words that the docs and the code use |
-| `docs/riot-session.md` | How Riot Client stores a session, and how to save and restore it (after #3) |
+| `docs/riot-session.md` | How Riot Client keeps a session, the local API, the processes, and the sequences of a save and a restore |
 | `docs/architecture.md` | The system design (after the research issues #3, #4 and #5) |
 | `DESIGN.md` | The visual design and the screens (after #11) |
 | `.claude/agents/` | The Claude agent roles: lead, worker, reviewer, Explore, test-runner. The workflow is in `CLAUDE.md` |
