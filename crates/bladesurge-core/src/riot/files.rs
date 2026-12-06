@@ -269,22 +269,107 @@ fn is_lockfile(relative: &str) -> bool {
 /// no byte. It finds one of two forms:
 /// - a line `refresh_token:` with a value that is not empty (the form of
 ///   `psl.authorization.riot-client.refresh_token`), or
-/// - a cookie entry with the name `ssid` (the older form).
+/// - a cookie entry with the name `ssid` and a `value:` that is not empty
+///   (the older form).
 ///
 /// The device cookie alone (`rso-authenticator` with `tdid`) gives no.
 pub fn holds_session(bytes: &[u8]) -> bool {
-    bytes.split(|byte| *byte == b'\n').any(line_holds_session)
+    let lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
+    lines.iter().any(|line| is_refresh_token_line(line)) || ssid_entry_has_value(&lines)
 }
 
-fn line_holds_session(line: &[u8]) -> bool {
-    let line = trim_start(line);
-    if let Some(value) = line.strip_prefix(b"refresh_token:") {
-        return is_real_value(value);
+fn is_refresh_token_line(line: &[u8]) -> bool {
+    trim_start(line)
+        .strip_prefix(b"refresh_token:")
+        .is_some_and(is_real_value)
+}
+
+/// One line, split into the column of its key and the text of the key.
+///
+/// A list dash (`- `) at the start is not a part of the key. The column of
+/// the key is after the dash.
+struct KeyLine<'a> {
+    /// The column of the key.
+    column: usize,
+    /// The text from the key on.
+    text: &'a [u8],
+    /// The line starts a list entry with a dash.
+    dash: bool,
+}
+
+fn key_line(line: &[u8]) -> Option<KeyLine<'_>> {
+    let text = trim_start(line);
+    if trim(text).is_empty() {
+        return None;
     }
-    let entry = line.strip_prefix(b"-").map_or(line, trim_start);
-    entry
-        .strip_prefix(b"name:")
-        .is_some_and(|value| matches!(unquote(trim(value)), b"ssid"))
+    let column = line.len() - text.len();
+    match text.strip_prefix(b"-") {
+        Some(rest) if rest.first().is_none_or(is_blank) => {
+            let key = trim_start(rest);
+            Some(KeyLine {
+                column: line.len() - key.len(),
+                text: key,
+                dash: true,
+            })
+        }
+        _ => Some(KeyLine {
+            column,
+            text,
+            dash: false,
+        }),
+    }
+}
+
+/// Look for an entry with `name: ssid` and a value that is not empty.
+///
+/// An entry starts at its dash line, or at the first line of the same block
+/// if it has no dash. It ends before the next dash line with a smaller
+/// column, or before a line with a smaller column. Only a `value:` at the
+/// column of the name belongs to the entry.
+fn ssid_entry_has_value(lines: &[&[u8]]) -> bool {
+    let keys: Vec<Option<KeyLine<'_>>> = lines.iter().map(|line| key_line(line)).collect();
+    keys.iter().enumerate().any(|(index, key)| {
+        let Some(key) = key else { return false };
+        let is_ssid = key
+            .text
+            .strip_prefix(b"name:")
+            .is_some_and(|value| matches!(unquote(trim(value)), b"ssid"));
+        is_ssid && entry_has_value(&keys, index, key.column)
+    })
+}
+
+fn entry_has_value(keys: &[Option<KeyLine<'_>>], name_index: usize, column: usize) -> bool {
+    // Go back to the first line of the entry: its own dash line, or the first
+    // line below a line with a smaller column.
+    let mut start = name_index;
+    let own_dash = keys[name_index].as_ref().is_some_and(|key| key.dash);
+    for index in (0..name_index).rev().take_while(|_| !own_dash) {
+        match &keys[index] {
+            None => {}
+            Some(key) if key.column < column => break,
+            Some(key) if key.dash && key.column == column => {
+                start = index;
+                break;
+            }
+            Some(_) => {}
+        }
+        start = index;
+    }
+    // Go forward to the end of the entry.
+    for (index, key) in keys.iter().enumerate().skip(start) {
+        let Some(key) = key else { continue };
+        let new_entry = key.dash && key.column == column && index > start;
+        if key.column < column || new_entry {
+            break;
+        }
+        if key.column == column
+            && let Some(value) = key.text.strip_prefix(b"value:")
+            && is_real_value(value)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// A value that is not empty and not a null value.
@@ -343,8 +428,50 @@ mod tests {
     #[test]
     fn an_ssid_cookie_is_a_session() {
         assert!(holds_session(WITH_SSID.as_bytes()));
-        assert!(holds_session(b"cookies:\n  - name: ssid\n"));
-        assert!(holds_session(b"  name: 'ssid'\n"));
+        assert!(holds_session(
+            b"cookies:\n  - name: ssid\n    value: \"synthetic\"\n"
+        ));
+        assert!(holds_session(b"  name: 'ssid'\n  value: x\n"));
+        // The value can come before the name, in the same entry.
+        assert!(holds_session(
+            b"cookies:\n  - domain: \"a\"\n    value: \"x\"\n    name: \"ssid\"\n    path: \"/\"\n"
+        ));
+    }
+
+    #[test]
+    fn an_ssid_cookie_with_an_empty_value_is_no_session() {
+        for text in [
+            "cookies:\n  - name: ssid\n    value: \"\"\n",
+            "cookies:\n  - name: ssid\n",
+            "cookies:\n  - name: ssid\n    value:\n",
+            "cookies:\n  - name: ssid\n    value: null\n    path: \"/\"\n",
+            "cookies:\n  - value: \"\"\n    name: ssid\n",
+        ] {
+            assert!(!holds_session(text.as_bytes()), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn an_empty_ssid_next_to_a_tdid_with_a_value_is_no_session() {
+        let text = "cookies:\n  - domain: \"a\"\n    name: \"tdid\"\n    value: \"synthetic\"\n  - domain: \"a\"\n    name: \"ssid\"\n    value: \"\"\n";
+        assert!(!holds_session(text.as_bytes()));
+        // The same, with the entries in the other order.
+        let text =
+            "cookies:\n  - name: ssid\n    value: \"\"\n  - name: tdid\n    value: \"synthetic\"\n";
+        assert!(!holds_session(text.as_bytes()));
+        // The value of the next entry does not count for the ssid entry.
+        let text = "cookies:\n  - name: ssid\n  - name: tdid\n    value: \"x\"\n";
+        assert!(!holds_session(text.as_bytes()));
+        // The name line has the dash. The value of the entry before does not count.
+        let text = "cookies:
+  - name: tdid
+    value: \"x\"
+  - name: ssid
+";
+        assert!(!holds_session(text.as_bytes()));
+        // A nested value does not count.
+        let text = "cookies:\n  - name: ssid\n    extra:\n      value: \"x\"\n";
+        assert!(!holds_session(text.as_bytes()));
     }
 
     #[test]
