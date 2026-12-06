@@ -62,10 +62,13 @@ This is a short copy of the rules in #1.
 
 ## Commands
 
-The build, test and lint commands come with the Rust workspace in #7.
-
 | Task | Command |
 |---|---|
+| Check the format | `cargo fmt --check` |
+| Build | `cargo build` |
+| Run the tests | `cargo test` |
+| Lint | `cargo clippy --all-targets -- -D warnings` |
+| Run the app | `cargo run -p bladesurge` |
 | Show the issues of a milestone | `gh issue list --milestone "<title>"` |
 | Show the issues for Claude | `gh issue list -l "owner: claude"` |
 
