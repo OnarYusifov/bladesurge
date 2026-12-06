@@ -127,29 +127,68 @@ fn a_wrong_key_gives_the_decrypt_error() {
 
 // Test 3.
 #[test]
-fn a_changed_byte_in_each_part_gives_an_error() {
+fn a_changed_byte_in_each_part_gives_its_exact_error() {
     let (vault, _) = vault_with_account();
     let original = vault.store().bytes();
     let layout = format::parse(&original).expect("layout");
+    let index_start = 5 + 32 + 4;
+    let name_start = original
+        .windows(b"Main#EUW".len())
+        .position(|window| window == b"Main#EUW")
+        .expect("the name is in the index");
+    assert!(name_start >= index_start && name_start < layout.index_end);
     let parts = [
-        ("magic", 0),
-        ("key method", 4),
-        ("challenge", 5),
-        ("index length", 5 + 32),
-        ("index", 5 + 32 + 4),
-        ("nonce", layout.index_end),
-        ("ciphertext", layout.body_start),
-        ("tag", original.len() - 1),
+        // The structure checks refuse these parts before any decryption.
+        ("magic", 0, VaultError::Damaged),
+        ("key method", 4, VaultError::UnsupportedMethod),
+        ("index length", index_start - 4, VaultError::Damaged),
+        ("count of the index rows", index_start, VaultError::Damaged),
+        // The structure stays valid. Only the authentication can find these.
+        ("challenge", 5, VaultError::Decrypt),
+        ("text of an account name", name_start, VaultError::Decrypt),
+        ("nonce", layout.index_end, VaultError::Decrypt),
+        ("ciphertext", layout.body_start, VaultError::Decrypt),
+        ("tag", original.len() - 1, VaultError::Decrypt),
     ];
-    for (name, position) in parts {
+    for (name, position, expected) in parts {
         let mut bytes = original.clone();
         bytes[position] ^= 0x01;
         let changed = Vault::new(FakeKeys::new(KEY_A), MemStore::with(bytes));
-        assert!(
-            changed.unlock().is_err(),
-            "a change in the {name} must fail"
+        assert_eq!(
+            changed.unlock().unwrap_err(),
+            expected,
+            "a change in the {name}"
         );
     }
+}
+
+#[test]
+fn swapped_account_names_in_the_index_give_the_decrypt_error() {
+    let vault = new_vault();
+    let mut open = vault.unlock().expect("unlock");
+    open.add("Main#EUW", session()).expect("add");
+    open.add("Alt#EUW1", session()).expect("add");
+    vault.save(open).expect("save");
+    // The two names have the same length, so the structure stays valid.
+    let first = b"Main#EUW";
+    let second = b"Alt#EUW1";
+    assert_eq!(first.len(), second.len());
+    let mut bytes = vault.store().bytes();
+    let find = |bytes: &[u8], needle: &[u8]| {
+        bytes
+            .windows(needle.len())
+            .position(|window| window == needle)
+            .expect("the name is in the index")
+    };
+    let at_first = find(&bytes, first);
+    let at_second = find(&bytes, second);
+    bytes[at_first..at_first + first.len()].copy_from_slice(second);
+    bytes[at_second..at_second + second.len()].copy_from_slice(first);
+    let swapped = Vault::new(FakeKeys::new(KEY_A), MemStore::with(bytes));
+    // The index still reads, but it is not authenticated before an unlock.
+    let index = swapped.read_index().expect("index");
+    assert_eq!(index[0].name, "Alt#EUW1");
+    assert_eq!(swapped.unlock().unwrap_err(), VaultError::Decrypt);
 }
 
 // Test 4.
@@ -325,6 +364,18 @@ fn the_key_derivation_depends_on_both_inputs() {
     assert_ne!(same_a.as_bytes(), other_signature.as_bytes());
     let other_challenge = derive_vault_key(b"synthetic-signature-one", &[4_u8; 32]);
     assert_ne!(same_a.as_bytes(), other_challenge.as_bytes());
+}
+
+#[test]
+fn the_key_derivation_gives_the_known_key() {
+    // A change of this value breaks each vault that exists. The key must
+    // stay the same for the same signature and challenge.
+    const EXPECTED: [u8; 32] = [
+        231, 95, 210, 56, 81, 44, 247, 80, 0, 185, 178, 45, 192, 55, 170, 225, 94, 205, 141, 98,
+        234, 19, 161, 23, 55, 101, 69, 39, 2, 77, 220, 179,
+    ];
+    let key = derive_vault_key(b"synthetic-signature-one", &[3_u8; 32]);
+    assert_eq!(key.as_bytes(), &EXPECTED);
 }
 
 #[test]
