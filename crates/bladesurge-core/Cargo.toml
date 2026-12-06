@@ -13,6 +13,8 @@ workspace = true
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "zeroize"] }
 getrandom = "0.4"
 hkdf = "0.13"
+# `hkdf` uses `hmac`. The `zeroize` feature erases the HMAC state on drop.
+hmac = { version = "0.13", default-features = false, features = ["zeroize"] }
 # The postcard encoding of the index and of the records.
 postcard = { version = "1", default-features = false }
 serde = { version = "1", features = ["derive"] }
