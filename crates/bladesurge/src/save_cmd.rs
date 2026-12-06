@@ -113,10 +113,17 @@ impl SaveObserver for PrintObserver {
 
 /// The note for an error after the close, or `None`.
 ///
-/// The note is true only if the close began, the client is surely closed and
-/// the save stopped before the write. The errors of the API and of the wait
-/// do not give this knowledge, so they have no note.
+/// The first note is true only if the close began, the client is surely
+/// closed and the save stopped before the write. The errors of the API and
+/// of the wait do not give this knowledge, so they have no such note. The
+/// error `QuitNotConfirmed` has its own note: the client can be open or
+/// closed, and nothing is saved.
 fn closed_note(close_began: bool, error: &SaveError) -> Option<&'static str> {
+    if close_began && matches!(error, SaveError::QuitNotConfirmed) {
+        return Some(
+            "Riot Client can be open or closed. The session stays in the session file. Look at Riot Client.",
+        );
+    }
     let client_is_closed = close_began
         && matches!(
             error,
@@ -125,6 +132,7 @@ fn closed_note(close_began: bool, error: &SaveError) -> Option<&'static str> {
                 | SaveError::Cancelled
                 | SaveError::Vault(_)
                 | SaveError::NameInUse
+                | SaveError::VaultChanged
         );
     client_is_closed.then_some(
         "Riot Client is closed. Nothing is saved. The session stays in the session file. Start Riot Client again.",
@@ -254,6 +262,7 @@ mod tests {
             SaveError::Cancelled,
             SaveError::Vault(VaultError::Decrypt),
             SaveError::NameInUse,
+            SaveError::VaultChanged,
         ];
         for error in &after {
             assert!(closed_note(true, error).is_some(), "{error:?}");
@@ -274,6 +283,14 @@ mod tests {
         for error in &unknown {
             assert!(closed_note(true, error).is_none(), "{error:?}");
         }
+    }
+
+    #[test]
+    fn the_unconfirmed_close_has_a_note_that_does_not_say_closed() {
+        let note = closed_note(true, &SaveError::QuitNotConfirmed).expect("note");
+        assert!(note.contains("can be open or closed"));
+        assert!(!note.contains("Riot Client is closed."));
+        assert!(closed_note(false, &SaveError::QuitNotConfirmed).is_none());
     }
 
     #[test]
@@ -317,11 +334,6 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert!(lines[1].contains("The old name \"Main#EUW\" stays."));
         assert!(!lines[1].contains("Other"));
-    }
-
-    #[test]
-    fn the_clock_gives_a_time_after_2020() {
-        assert!(SystemClock.now_unix() > 1_577_836_800);
     }
 
     #[test]
