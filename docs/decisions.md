@@ -55,6 +55,13 @@ All decisions, with the date, the reason and the issue. **Default** means that C
 | The question in the LoL client phases (#6) | Bladesurge also asks before a close in the phases ReadyCheck, ChampSelect, GameStart, InProgress, Reconnect and CheckedIntoTournament. The lobby closes with no question | A close in a ready check or a champion select costs a dodge. No match process runs at that time. |
 | The session in plain text (#3) | The session of the active account stays in the session file of Riot Client until the next switch. Bladesurge moves it to the vault only at a switch | The simplest design. The shortcut of Riot Client continues to work for the last account. Onar knows that a program of the same Windows user can read the file during that time. |
 
+## Onar decided (2026-12-06, the result of the session test)
+
+| Topic | Decision | Reason |
+|---|---|---|
+| A session test for each game (#3) | No separate test of the session for each game | Riot Client holds one session for all games. Only two points are specific to a game: the copy of the session file of the LoL client, and the launch arguments of VALORANT. |
+| The start of #9 (#3) | The test T1 is sufficient to start #9 | Onar proved by hand that a copy of the session file restores the sign-in of one account. Onar approved the plan of #9 after this result. |
+
 ## Onar decided (2026-12-06, the results of the spikes)
 
 | Topic | Decision | Reason |
@@ -96,6 +103,7 @@ All decisions, with the date, the reason and the issue. **Default** means that C
 | Hard limit: the games | No code injection, no memory reads, no debugger, no input automation | The games run Vanguard. The same limit as in `bodex`. |
 | Hard limit: cryptography | Reviewed packages and the Windows APIs only. No custom cipher and no custom key derivation | Rule 9 of #1. A custom cipher is a common cause of defects. |
 | Tests with real accounts | Onar does each test with a real account. The agent writes the steps | The agent must not have the session data. |
+| The switch test (#3, #10) | Onar did not do the test T2 by hand. The first switch between two real accounts with the app is that test. It is the acceptance test of #10 | The test by hand has many steps with sessions in plain text. The app does the same steps with the vault. |
 | What a save contains | The full `Data` folder of Riot Client and the session file of the LoL client. See `docs/riot-session.md` section 2 | The save continues to work if Riot divides the session into more files. The plan of #9 can change this. |
 
 ## Facts (2026-12-06)
@@ -104,5 +112,8 @@ All decisions, with the date, the reason and the issue. **Default** means that C
 |---|---|
 | Riot Client keeps its private settings in `%LOCALAPPDATA%\Riot Games\Riot Client\Data\RiotGamesPrivateSettings.yaml` | The PC of Onar. |
 | On 2026-12-06 that file held only a device identifier (`rso-authenticator.tdid`) and no sign-in session, while Riot Client ran | The key names of the file. The research #3 finds out when the file holds a session. |
+| A copy of the session file, moved out and put back, signs one account in with no password | The test T1 of Onar on 2026-12-06. See `docs/riot-session.md` section 13. |
+| With a session, the session file has about 3,650 bytes and the key `psl.authorization.riot-client.refresh_token`. With no session it has 505 bytes | The key names and the sizes on the PC of Onar. No value was read. |
+| The session file of the LoL client had 32 bytes and no session on 2026-12-06 | The key names and the size on the PC of Onar. |
 | Windows Hello is available on the PC of Onar: `KeyCredentialManager.IsSupportedAsync` gives `True` | A query on the PC of Onar. |
 | Rust 1.100 is installed. The .NET SDK is not installed | A query on the PC of Onar. |
