@@ -7,6 +7,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod vault;
+
 /// The name of the app.
 pub const APP_NAME: &str = "Bladesurge";
 
