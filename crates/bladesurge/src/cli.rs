@@ -7,12 +7,13 @@ pub enum Command {
     RunApp,
     /// Run the vault self-test and exit.
     VaultSelftest,
+    /// Print the names of the saved accounts and exit.
+    ListAccounts,
 }
 
-/// The usage line. The release program has no console, so the output of the
-/// self-test shows only with `cargo run` (the debug program).
-pub const USAGE: &str =
-    "Usage: bladesurge [--vault-selftest] (the self-test prints only in the debug program)";
+/// The usage line. The release program has no console, so the output of a
+/// command shows only with `cargo run` (the debug program).
+pub const USAGE: &str = "Usage: bladesurge [--vault-selftest | --list-accounts] (a command prints only in the debug program)";
 
 /// Read the arguments (without the name of the program).
 ///
@@ -25,6 +26,7 @@ where
     let command = match args.next().as_deref() {
         None => return Ok(Command::RunApp),
         Some("--vault-selftest") => Command::VaultSelftest,
+        Some("--list-accounts") => Command::ListAccounts,
         Some(other) => return Err(other.to_owned()),
     };
     match args.next() {
@@ -51,6 +53,19 @@ mod tests {
         assert_eq!(
             parse_strs(&["--vault-selftest"]),
             Ok(Command::VaultSelftest)
+        );
+    }
+
+    #[test]
+    fn list_accounts_is_known() {
+        assert_eq!(parse_strs(&["--list-accounts"]), Ok(Command::ListAccounts));
+    }
+
+    #[test]
+    fn list_accounts_takes_no_value() {
+        assert_eq!(
+            parse_strs(&["--list-accounts", "Main"]),
+            Err("Main".to_owned())
         );
     }
 
