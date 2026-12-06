@@ -5,4 +5,8 @@
 //! no HTTP call. The app implements the traits of the module. Tests use fakes.
 
 pub mod config;
+pub mod files;
 pub mod process;
+
+#[cfg(test)]
+mod fakes;
