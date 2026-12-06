@@ -520,6 +520,7 @@ dependencies = [
  "gpui_platform",
  "tray-icon",
  "windows 0.62.2",
+ "zeroize",
 ]
 
 [[package]]
