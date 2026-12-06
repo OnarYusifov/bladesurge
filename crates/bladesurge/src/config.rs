@@ -26,3 +26,5 @@ pub const APP_DATA_DIR_NAME: &str = "Bladesurge";
 pub const VAULT_FILE_NAME: &str = "vault.bsv";
 /// The name of the file of the vault self-test, in the temp folder of the system.
 pub const SELFTEST_FILE_NAME: &str = "bladesurge-selftest.bsv";
+/// The name of the environment variable for the local app data folder.
+pub const LOCAL_APP_DATA_VAR: &str = "LOCALAPPDATA";
