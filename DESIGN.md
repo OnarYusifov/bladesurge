@@ -28,7 +28,7 @@ The code holds the names in one theme module. A view uses a name, not a value.
 | `bg_primary_pressed` | `#D3D6DB` | Pressed main action |
 | `bg_alert` | `#3B2322` | Button that erases |
 | `bg_alert_hover` | `#4C2B29` | Button that erases, under the pointer |
-| `text_primary` | `#ECEEF1` | Names, titles, the dot, the steps |
+| `text_primary` | `#ECEEF1` | Names, titles, the steps |
 | `text_secondary` | `#B6BAC2` | Message text, icons |
 | `text_muted` | `#91959E` | Status, help |
 | `text_on_primary` | `#1A1B1E` | Text on the main action |
@@ -85,7 +85,7 @@ If "Animation effects" is off in Windows, only the progress text changes.
 | Icon button | Opens the account menu, or closes the popup |
 | Toggle | On, off |
 | Text field | Empty, focus, filled, error |
-| Account row | Default, hover, switch in progress, dimmed, dead session, rename. The dot marks the active account |
+| Account row | Default, hover, switch in progress, dimmed, dead session, rename. No row marks the active account |
 | LoL settings row | Locked, unlocked, dimmed |
 | Header | The app, or the account and the game of a switch, or a title. The close button is always at the right |
 | Footer | "Add account" and "Quit", or the four steps, or the result |
@@ -93,6 +93,10 @@ If "Animation effects" is off in Windows, only the progress text changes.
 | Account menu | "Rename", "Remove" |
 
 The icons come from Lucide (ISC licence): plus, more, check, alert, pencil, trash, spinner, close.
+
+The game icons come from the files that Riot puts on the PC. No artwork of Riot is in the repo or in the app. If a file is missing, the button shows `LoL` or `VAL`.
+
+A control comes with its issue: "Add account", the account menu and "Remove" with #13, the LoL settings row with #14, "Sign in" for a dead session with #15, "Start with Windows" with #16. Until then, the popup does not show it.
 
 ## 7. The popup
 
@@ -115,6 +119,8 @@ The order from top to bottom: the header, the account rows, the LoL settings row
 
 ### The steps of a switch
 
+Before the first step, the footer shows `Bladesurge checks Riot Client`.
+
 1. `Use your Windows Hello gesture`
 2. `Riot Client closes`
 3. `Bladesurge restores the session`
@@ -129,22 +135,28 @@ A wait shows `Bladesurge waits` and the time that is left.
 
 | Title | Text | Actions |
 |---|---|---|
-| A game is open | Close `<game>`. The switch continues after that. | Cancel |
-| A champion select or a match is open | Close it and switch? `<active>` can get a penalty. | Close and switch, Cancel |
-| The active account is not saved | A switch now loses its session. Add the account first. | Add account, Cancel |
-| `<active>` does not stay signed in | "Stay signed in" is off in Riot Client. The switch does not save this session. | Switch, Cancel |
+| A game is open | Close the game. The switch continues after that. | Cancel |
+| A champion select or a match is open | Close it and switch? The active account can get a penalty. | Close and switch, Cancel |
+| The active account is not saved | A switch now loses its session. Add the account first. | Add account (#13), Close |
+| The active account does not stay signed in | "Stay signed in" is off in Riot Client. The switch does not save this session. | Switch, Cancel |
+| Riot Client asks for a sign-in | The switch removes the session in its file and does not save it. | Switch, Cancel |
+
+A question can come after a close of the popup. The tray icon then shows "attention", and its tooltip shows the title of the question.
 
 ### Problems during the switch
 
 | Title | Text | Actions |
 |---|---|---|
-| The unlock was cancelled | Nothing changed. `<active>` is still the active account. | Try again, Close |
-| Riot Client did not close | Close Riot Client in Task Manager. Then try again. | Try again, Cancel |
-| The session is not restored | Bladesurge cannot write the session files. `<active>` is still the active account. | Try again, Close |
-| A different account is signed in | Riot Client did not sign in to `<account>`. Sign in to `<account>` again. | Sign in, Close |
+| The unlock was cancelled | Nothing changed. | Try again, Close |
+| Riot Client did not close | Close Riot Client in Task Manager. Then try again. | Try again, Close |
+| The session is not restored | The text of the core. It tells the result of the rollback. | Try again, Close |
+| A different account is signed in | Riot Client did not sign in to `<account>`. Sign in to `<account>` again. | Sign in (#15), Close |
 | Riot Client does not answer | The session is restored, but the result is not known. Look at Riot Client. | Close |
 | The vault cannot be opened | The vault file is damaged, or the vault key is not correct. No session changed. | Try again, Close |
 | Windows Hello is not available | Set up Windows Hello in the Windows settings. Then try again. | Open settings, Close |
+| Another switch or a save runs | Wait until it ends. Then try again. Nothing changed. | Try again, Close |
+| The old account is not saved | Riot Client is signed in to `<account>`. The session file of the old account had no session. Its old record stays. | Close |
+| The switch stopped | The text of the core, for each other problem. | Close, and "Try again" when it can help |
 
 ### Dead session
 
@@ -177,6 +189,8 @@ After a cancel, the account row shows `Dead session` and the button `Sign in`.
 ## 9. The tray icon
 
 - 16 x 16, with a white mark for a dark taskbar and a dark mark for a light taskbar.
+- The taskbar can change its colour while the app runs. The icon follows it.
 - Busy: one blade is dim.
-- Attention: a red dot. A session is dead, or a switch has a problem.
+- Attention: a red dot. A session is dead, a switch has a problem, or a switch asks a question.
+- "Quit" is off while the session files change.
 - The menu of a right click has `Open Bladesurge`, `Start with Windows` with a check mark, and `Quit`. Windows draws the menu.

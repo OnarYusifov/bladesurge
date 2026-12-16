@@ -128,6 +128,15 @@ All decisions, with the date, the reason and the issue. **Default** means that C
 | The start of the game (#10) | The switch ends at the page of the game in Riot Client, signed in. Onar presses Play. This replaces "then the game starts" of the first interview | Riot removed the direct start in 2026. A call to the local API that starts the game is not documented and goes around a step of Riot. |
 | "Stay signed in" is off (#10) | The app asks. If Onar continues, the switch does not save the active account | The session file holds nothing to save. |
 
+## Onar decided (2026-12-16, the plan of #12)
+
+| Topic | Decision | Reason |
+|---|---|---|
+| The active account in the list (#12) | No mark. The app stores nothing about the active account. This replaces the dot of #11 | The PUUIDs are encrypted, so the app cannot compare without an unlock. A remembered account is wrong after a sign-in by hand. |
+| The game icons (#12) | The app reads them from the files of Riot on the PC | No artwork of Riot goes into the repo or the app. A release for other persons stays possible. |
+| A look at the popup by an agent (#12) | An agent can open the popup with synthetic accounts, only when no game is open | The agent finds errors of the look before the test of Onar. |
+| Sharing with friends and updates (#27) | Not decided. The issue holds the idea | The popup, the accounts and the dead session come first. |
+
 ## Defaults (2026-12-06)
 
 | Topic | Default | Reason |
