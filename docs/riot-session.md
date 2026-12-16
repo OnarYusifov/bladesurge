@@ -50,6 +50,8 @@ On 2026-12-06 the file on the PC held `psl.authorization.riot-client` with a sho
 
 A rule for the code: a function that examines the session file gives only a yes or a no, and the two time values. It never gives a token to a log or to an error text.
 
+The claim `sub` of the `id_token` is the PUUID of the account. A save compares it with the active account (section 4). The comparison gives only: the same account, a different account, or not known. It assumes that Riot Client always writes the `id_token` and the `refresh_token` together, as in the keys above. This is not proven.
+
 ## 4. "Stay signed in"
 
 - Without "Stay signed in", the tokens stay in memory only. They do not survive a restart of Riot Client [S1].
