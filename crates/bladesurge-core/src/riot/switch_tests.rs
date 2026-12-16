@@ -1350,6 +1350,28 @@ fn the_process_list_that_fails_closes_nothing() {
 }
 
 #[test]
+fn a_process_list_that_fails_after_the_quit_does_not_say_nothing_changed() {
+    let (sim, vault) = world();
+    sim.list_fails_after_quit.set(true);
+    let files_before = sim.snapshot();
+    let error = run(&sim, &vault, NAME_B).expect_err("refused");
+    assert_eq!(
+        error,
+        SwitchError::ProcessesDuringClose(super::process::ProcessError { os_code: Some(5) })
+    );
+    let text = error.to_string();
+    assert!(text.contains("Riot Client can be closed."), "{text}");
+    assert!(text.contains("No file changed."), "{text}");
+    assert!(!text.contains("Nothing changed."), "{text}");
+    assert_eq!(sim.quits.get(), 1, "the quit went out");
+    assert!(!sim.changed_a_file());
+    assert!(!sim.has_event("vault-write"));
+    assert!(!sim.has_event("start"));
+    assert_eq!(sim.snapshot(), files_before);
+    assert_no_secret(&format!("{error:?} {error}"));
+}
+
+#[test]
 fn no_error_and_no_outcome_shows_a_secret() {
     let file_error = FileError {
         kind: FileErrorKind::Locked,
@@ -1365,6 +1387,7 @@ fn no_error_and_no_outcome_shows_a_secret() {
         SwitchError::GameOpened,
         SwitchError::PhaseChanged,
         SwitchError::Processes(super::process::ProcessError { os_code: Some(5) }),
+        SwitchError::ProcessesDuringClose(super::process::ProcessError { os_code: Some(5) }),
         SwitchError::Identity(IdentityError::Unknown),
         SwitchError::Identity(IdentityError::Files(FilesError::TooLarge)),
         SwitchError::ActiveNotInVault,

@@ -145,8 +145,11 @@ pub enum SwitchError {
     GameOpened,
     /// The LoL client came into a phase that needs a question.
     PhaseChanged,
-    /// The process list cannot be read.
+    /// The process list cannot be read. Nothing is closed.
     Processes(ProcessError),
+    /// The process list cannot be read during the close, after the quit call.
+    /// Riot Client can be closed. No file changed.
+    ProcessesDuringClose(ProcessError),
     /// The identity of the active account cannot be read.
     Identity(IdentityError),
     /// The active account is not in the vault.
@@ -192,6 +195,9 @@ impl fmt::Display for SwitchError {
                 "The League of Legends client changed its phase. Try again. Nothing changed."
             }
             Self::Processes(_) => "The app cannot read the list of the processes. Nothing changed.",
+            Self::ProcessesDuringClose(_) => {
+                "The app cannot read the list of the processes. Riot Client can be closed. No file changed."
+            }
             Self::Identity(error) => {
                 error.fmt(f)?;
                 return f.write_str(" Nothing changed.");
@@ -341,7 +347,7 @@ pub fn switch_account<K: KeySource, S: VaultStore>(
         clock: deps.clock,
     })
     .map_err(|error| match error {
-        CloseError::Processes(error) => SwitchError::Processes(error),
+        CloseError::Processes(error) => SwitchError::ProcessesDuringClose(error),
         CloseError::StillRuns => SwitchError::ClientStillRuns,
     })?;
 
