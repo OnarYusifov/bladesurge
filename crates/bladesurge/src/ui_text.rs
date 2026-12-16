@@ -3,16 +3,29 @@
 
 use std::time::Duration;
 
+use bladesurge_core::accounts::AccountError;
 use bladesurge_core::riot::launch::{Game, SignInResult};
 use bladesurge_core::riot::prompts::Question;
+use bladesurge_core::riot::save::{SaveError, SaveKind, SaveStep};
 use bladesurge_core::riot::switch::{OutgoingSave, SwitchError, SwitchOutcome, SwitchStep};
 use bladesurge_core::vault::VaultError;
 
-use crate::popup_model::{Action, Screen, SwitchEnd};
+use crate::popup_model::{Action, MenuItem, Screen, SwitchEnd, WorkEnd};
+use crate::save_cmd::closed_note;
 use crate::switch_parts::RunError;
+use crate::work::{Work, WorkError, WorkStep};
 
 pub const QUIT: &str = "Quit";
 pub const OPEN: &str = "Open Bladesurge";
+pub const ADD_ACCOUNT: &str = "Add account";
+pub const RENAME_ACCOUNT: &str = "Rename account";
+pub const REMOVE_ACCOUNT: &str = "Remove account";
+pub const NAME_LABEL: &str = "Name";
+pub const NAME_HELP: &str = "The name is not encrypted. Do not use a secret.";
+pub const NAME_IN_USE: &str = "Another account has this name. Use a different name.";
+/// The same in the footer, for a rename. The space there is small.
+pub const NAME_IN_USE_SHORT: &str = "Another account has this name.";
+pub const FORM_TEXT: &str = "Riot Client closes for the save. Windows Hello asks for your gesture.";
 pub const WAITS: &str = "Bladesurge waits";
 /// The text before the first step, while the switch looks at the processes.
 const CHECKS: &str = "Bladesurge checks Riot Client";
@@ -34,6 +47,9 @@ const fn button(label: &'static str, action: Action) -> Button {
 const CANCEL: Button = button("Cancel", Action::Cancel);
 const CLOSE: Button = button("Close", Action::Close);
 const TRY_AGAIN: Button = button("Try again", Action::TryAgain);
+const ADD: Button = button(ADD_ACCOUNT, Action::AddAccount);
+pub const SAVE: Button = button("Save", Action::UseName);
+pub const FORM_ACTIONS: [Button; 2] = [button("Save account", Action::UseName), CANCEL];
 
 /// A question, a wait or a problem. The first button is the main action.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,7 +99,7 @@ pub fn game_short_name(game: Game) -> &'static str {
 pub fn step(step: Option<SwitchStep>) -> &'static str {
     match step {
         None => CHECKS,
-        Some(SwitchStep::UnlockPrompt) => "Use your Windows Hello gesture",
+        Some(SwitchStep::UnlockPrompt) => GESTURE,
         Some(SwitchStep::ClosingClient) => "Riot Client closes",
         Some(SwitchStep::RestoringSession) => "Bladesurge restores the session",
         Some(SwitchStep::WaitingForSignIn) => "Riot Client signs in",
@@ -101,6 +117,58 @@ pub fn step_number(step: Option<SwitchStep>) -> usize {
     }
 }
 
+/// The text of a command of the account menu.
+pub fn menu_item(item: MenuItem) -> &'static str {
+    match item {
+        MenuItem::Rename => "Rename",
+        MenuItem::Remove => "Remove",
+    }
+}
+
+const GESTURE: &str = "Use your Windows Hello gesture";
+
+/// The text of a step of a change of the list.
+pub fn work_step(step: Option<WorkStep>) -> String {
+    match step {
+        None => CHECKS.to_owned(),
+        Some(WorkStep::Save(SaveStep::ClosingClient | SaveStep::WaitingForExit)) => {
+            "Riot Client closes".to_owned()
+        }
+        Some(WorkStep::Save(SaveStep::ReadingFiles)) => "Bladesurge reads the session".to_owned(),
+        Some(WorkStep::Save(SaveStep::UnlockPrompt { prompt, of })) if of > 1 => {
+            format!("{GESTURE} ({prompt} of {of})")
+        }
+        Some(WorkStep::Save(SaveStep::UnlockPrompt { .. }) | WorkStep::Unlock) => {
+            GESTURE.to_owned()
+        }
+        Some(WorkStep::Save(SaveStep::Writing) | WorkStep::Write) => {
+            "Bladesurge saves the vault".to_owned()
+        }
+    }
+}
+
+/// How many segments of the footer are on during the save of an account.
+pub fn save_step_number(step: Option<WorkStep>) -> usize {
+    match step {
+        Some(WorkStep::Save(step)) => match step {
+            SaveStep::ClosingClient | SaveStep::WaitingForExit => 1,
+            SaveStep::ReadingFiles => 2,
+            SaveStep::UnlockPrompt { .. } => 3,
+            SaveStep::Writing => STEP_COUNT,
+        },
+        _ => 0,
+    }
+}
+
+/// The text of a good save.
+pub fn saved(name: &str, kind: SaveKind) -> String {
+    match kind {
+        SaveKind::Added => format!("{name} is saved"),
+        // The active account was in the vault. Its old name stays.
+        SaveKind::Replaced => format!("{name} has a new session"),
+    }
+}
+
 /// The text of a good result.
 pub fn done(game: Game) -> String {
     format!("{} is ready. Press Play.", game_name(game))
@@ -114,21 +182,26 @@ pub fn time_left(left: Duration) -> String {
 
 /// The tooltip of the tray icon.
 pub fn tooltip(app_name: &str, screen: &Screen) -> String {
-    let (target, text) = match screen {
-        Screen::List | Screen::Done(_) => return app_name.to_owned(),
-        Screen::Running(target, now) => (target, step(*now).to_owned()),
-        Screen::Waiting(target, _) => (target, WAITS.to_owned()),
-        Screen::Asking(target, now) => (target, question(*now).title),
-        Screen::Problem(target, end) => (target, problem(end, &target.account).title),
+    let (account, text) = match screen {
+        Screen::Running(target, now) => (target.account.as_str(), step(*now).to_owned()),
+        Screen::Waiting(target, _) => (target.account.as_str(), WAITS.to_owned()),
+        Screen::Asking(target, now) => (target.account.as_str(), question(*now).title),
+        Screen::Problem(target, end) => {
+            let text = problem(end, &target.account).title;
+            (target.account.as_str(), text)
+        }
+        Screen::Working(work, now) => (work.account(), work_step(*now)),
+        Screen::WorkProblem(work, end) => (work.account(), work_problem(work, end).title),
+        _ => return app_name.to_owned(),
     };
-    format!("{}: {text}", target.account)
+    format!("{account}: {text}")
 }
 
 pub fn no_accounts() -> Message {
     Message::new(
         "No accounts",
         "Sign in to Riot Client with “Stay signed in”. Then add the account.",
-        &[button(QUIT, Action::Quit)],
+        &[ADD, button(QUIT, Action::Quit)],
     )
 }
 
@@ -202,11 +275,7 @@ const STOPPED: &str = "The switch stopped";
 pub fn problem(end: &SwitchEnd, account: &str) -> Message {
     match end {
         SwitchEnd::Finished(outcome) => bad_result(outcome, account),
-        SwitchEnd::Failed(RunError::Busy) => Message::problem(
-            "Another switch or a save runs",
-            "Wait until it ends. Then try again. Nothing changed.",
-            &[TRY_AGAIN, CLOSE],
-        ),
+        SwitchEnd::Failed(RunError::Busy) => busy(),
         SwitchEnd::Crashed => Message::problem(
             STOPPED,
             "Bladesurge had an internal error. Look at Riot Client. The vault holds the saved sessions.",
@@ -214,6 +283,120 @@ pub fn problem(end: &SwitchEnd, account: &str) -> Message {
         ),
         SwitchEnd::Failed(RunError::Switch(error)) => switch_error(error),
         SwitchEnd::Failed(error) => Message::problem(STOPPED, error.to_string(), &[CLOSE]),
+    }
+}
+
+fn busy() -> Message {
+    Message::problem(
+        "Another switch or a save runs",
+        "Wait until it ends. Then try again. Nothing changed.",
+        &[TRY_AGAIN, CLOSE],
+    )
+}
+
+fn no_hello() -> Message {
+    Message::problem(
+        "Windows Hello is not available",
+        "Set up Windows Hello in the Windows settings. Then try again.",
+        &[button("Open settings", Action::OpenSettings), CLOSE],
+    )
+}
+
+fn bad_vault() -> Message {
+    Message::problem(
+        "The vault cannot be opened",
+        "The vault file is damaged, or the vault key is not correct. No session changed.",
+        &[TRY_AGAIN, CLOSE],
+    )
+}
+
+/// The question before the app removes an account.
+pub fn remove_question(name: &str) -> Message {
+    Message::new(
+        format!("Remove {name}?"),
+        "This erases the saved session. The Riot account does not change. Windows Hello asks for your gesture.",
+        &[button("Remove", Action::Remove), CANCEL],
+    )
+}
+
+/// The message for a change of the list that is not good.
+pub fn work_problem(work: &Work, end: &WorkEnd) -> Message {
+    let title = match work {
+        Work::Add(_) => "The account is not saved",
+        Work::Rename { .. } => "The name did not change",
+        Work::Remove(_) => "The account is not removed",
+    };
+    match end {
+        WorkEnd::Failed(WorkError::Busy) => busy(),
+        WorkEnd::Failed(WorkError::Save { error, close_began }) => {
+            save_error(title, error, *close_began)
+        }
+        WorkEnd::Failed(WorkError::Account(error)) => account_error(title, error),
+        WorkEnd::Failed(WorkError::NoLocalAppData) => Message::problem(
+            title,
+            "The app cannot find the folder for the local app data. Nothing changed.",
+            &[CLOSE],
+        ),
+        WorkEnd::Finished(_) | WorkEnd::Crashed => Message::problem(
+            title,
+            "Bladesurge had an internal error. Look at the list and at Riot Client.",
+            &[CLOSE],
+        ),
+    }
+}
+
+fn account_error(title: &'static str, error: &AccountError) -> Message {
+    match error {
+        AccountError::Cancelled => Message::problem(
+            "The unlock was cancelled",
+            "Nothing changed.",
+            &[TRY_AGAIN, CLOSE],
+        ),
+        AccountError::Vault(VaultError::HelloUnavailable) => no_hello(),
+        AccountError::Vault(
+            VaultError::Decrypt | VaultError::Damaged | VaultError::UnsupportedMethod,
+        ) => bad_vault(),
+        AccountError::Vault(_) => Message::problem(title, error.to_string(), &[TRY_AGAIN, CLOSE]),
+        other => Message::problem(title, other.to_string(), &[CLOSE]),
+    }
+}
+
+fn save_error(title: &'static str, error: &SaveError, close_began: bool) -> Message {
+    match error {
+        SaveError::NotSignedIn | SaveError::ClientNotRunning => Message::problem(
+            "No account is signed in",
+            "Sign in to Riot Client with “Stay signed in”. Then try again.",
+            &[TRY_AGAIN, CANCEL],
+        ),
+        SaveError::LolClientOpen => Message::problem(
+            "The League of Legends client is open",
+            "Close it. Then try again.",
+            &[TRY_AGAIN, CANCEL],
+        ),
+        SaveError::GameOpen => Message::problem(
+            "A game is open",
+            "Close the game. Then try again.",
+            &[TRY_AGAIN, CANCEL],
+        ),
+        SaveError::StaySignedInOff => Message::problem(
+            "The account does not stay signed in",
+            "Sign out of Riot Client. Then sign in with “Stay signed in”, and try again.",
+            &[TRY_AGAIN, CANCEL],
+        ),
+        SaveError::Cancelled => Message::problem(
+            "The unlock was cancelled",
+            "Nothing is saved, and Riot Client is closed. Start Riot Client. It signs in again. Then add the account.",
+            &[CLOSE],
+        ),
+        SaveError::Vault(VaultError::HelloUnavailable) if !close_began => no_hello(),
+        // Riot Client is closed, so the same save cannot start again.
+        other => {
+            let text = match closed_note(close_began, other) {
+                Some(note) => format!("{other} {note}"),
+                None => other.to_string(),
+            };
+            Message::problem(title, text, &[CLOSE])
+        }
     }
 }
 
@@ -227,7 +410,7 @@ fn switch_error(error: &SwitchError) -> Message {
         SwitchError::ActiveNotInVault => Message::problem(
             "The active account is not saved",
             "A switch now loses its session. Add the account first.",
-            &[CLOSE],
+            &[ADD, CLOSE],
         ),
         SwitchError::ClientStillRuns => Message::problem(
             "Riot Client did not close",
@@ -242,16 +425,8 @@ fn switch_error(error: &SwitchError) -> Message {
         ),
         SwitchError::Vault(
             VaultError::Decrypt | VaultError::Damaged | VaultError::UnsupportedMethod,
-        ) => Message::problem(
-            "The vault cannot be opened",
-            "The vault file is damaged, or the vault key is not correct. No session changed.",
-            &[TRY_AGAIN, CLOSE],
-        ),
-        SwitchError::Vault(VaultError::HelloUnavailable) => Message::problem(
-            "Windows Hello is not available",
-            "Set up Windows Hello in the Windows settings. Then try again.",
-            &[button("Open settings", Action::OpenSettings), CLOSE],
-        ),
+        ) => bad_vault(),
+        SwitchError::Vault(VaultError::HelloUnavailable) => no_hello(),
         SwitchError::GameStillOpen
         | SwitchError::GameOpened
         | SwitchError::GameOpenedDuringClose
@@ -425,5 +600,80 @@ mod tests {
     #[test]
     fn the_result_tells_to_press_play() {
         assert_eq!(done(Game::Lol), "League of Legends is ready. Press Play.");
+    }
+
+    #[test]
+    fn each_failed_change_has_a_title_a_text_and_a_way_out() {
+        let save = |error| {
+            [false, true].map(|close_began| WorkEnd::Failed(WorkError::Save { error, close_began }))
+        };
+        let account = |error| WorkEnd::Failed(WorkError::Account(error));
+        let mut ends = vec![
+            WorkEnd::Crashed,
+            WorkEnd::Failed(WorkError::Busy),
+            WorkEnd::Failed(WorkError::NoLocalAppData),
+            account(AccountError::InvalidName),
+            account(AccountError::NameInUse),
+            account(AccountError::UnknownAccount),
+            account(AccountError::Cancelled),
+            account(AccountError::Vault(VaultError::HelloUnavailable)),
+            account(AccountError::Vault(VaultError::Decrypt)),
+            account(AccountError::Vault(VaultError::Random)),
+        ];
+        for error in [
+            SaveError::InvalidName,
+            SaveError::Vault(VaultError::HelloUnavailable),
+            SaveError::Vault(VaultError::Damaged),
+            SaveError::Cancelled,
+            SaveError::GameOpen,
+            SaveError::LolClientOpen,
+            SaveError::ClientNotRunning,
+            SaveError::NotSignedIn,
+            SaveError::StaySignedInOff,
+            SaveError::ClientStillRuns,
+            SaveError::NoSessionInFile,
+            SaveError::SessionOfOtherAccount,
+            SaveError::SessionOwnerUnknown,
+            SaveError::NameInUse,
+            SaveError::QuitNotConfirmed,
+            SaveError::VaultChanged,
+        ] {
+            ends.extend(save(error));
+        }
+        let rename = Work::Rename {
+            from: "Main#EUW".to_owned(),
+            to: "First".to_owned(),
+        };
+        for work in [
+            Work::Add("Alt#EUW".to_owned()),
+            rename,
+            Work::Remove("Alt#EUW".to_owned()),
+        ] {
+            for end in &ends {
+                let message = work_problem(&work, end);
+                assert!(message.is_problem);
+                assert!(!message.title.is_empty() && !message.title.ends_with('.'));
+                assert!(message.text.ends_with('.'), "{end:?}: {}", message.text);
+                let last = message.actions.last().expect("a button");
+                assert!([CLOSE, CANCEL].contains(last), "{end:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_save_tells_the_number_of_the_gesture() {
+        let step =
+            |prompt, of| work_step(Some(WorkStep::Save(SaveStep::UnlockPrompt { prompt, of })));
+        assert_eq!(step(1, 1), "Use your Windows Hello gesture");
+        assert_eq!(step(2, 2), "Use your Windows Hello gesture (2 of 2)");
+    }
+
+    #[test]
+    fn a_save_of_a_known_account_tells_its_old_name() {
+        assert_eq!(saved("Main#EUW", SaveKind::Added), "Main#EUW is saved");
+        assert_eq!(
+            saved("Main#EUW", SaveKind::Replaced),
+            "Main#EUW has a new session"
+        );
     }
 }

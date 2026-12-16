@@ -5,18 +5,31 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use bladesurge_core::APP_NAME;
+use bladesurge_core::riot::config::RiotConfig;
 use bladesurge_core::riot::launch::Game;
 use gpui::{
-    AnyElement, App, Context, Div, ElementId, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
-    Pixels, Render, ScrollHandle, SharedString, Stateful, Svg, TimedTransformation, Transformation,
-    Window, canvas, div, img, percentage, prelude::*, px, rgb, svg,
+    AnyElement, App, BoxShadow, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
+    KeyDownEvent, MouseButton, Pixels, Render, ScrollHandle, SharedString, Stateful, Svg,
+    TimedTransformation, Transformation, Window, canvas, div, img, percentage, point, prelude::*,
+    px, rgb, rgba, svg,
 };
 
-use crate::assets::{ICON_ALERT, ICON_CHECK, ICON_CLOSE, ICON_MARK, ICON_SPINNER};
+use crate::assets::{
+    ICON_ALERT, ICON_CHECK, ICON_CLOSE, ICON_ELLIPSIS, ICON_MARK, ICON_PENCIL, ICON_PLUS,
+    ICON_SPINNER, ICON_TRASH,
+};
 use crate::popup::{self, AppState};
-use crate::popup_model::{Accounts, Action, Focus, Move, PopupModel, Screen, Target};
+use crate::popup_model::{
+    Accounts, Action, Focus, Header, MENU, MenuItem, Move, PopupModel, Screen, Target,
+};
+use crate::text_field::TextField;
 use crate::theme;
-use crate::ui_text::{self, Message};
+use crate::ui_text::{self, Button, Message};
+use crate::work::Work;
+
+/// The form that a text field belongs to: the row of a rename, or a new
+/// account.
+type FormKey = Option<usize>;
 
 /// The view of the popup.
 pub struct PopupView {
@@ -24,21 +37,63 @@ pub struct PopupView {
     scroll: ScrollHandle,
     /// The game button under the pointer. Its icon has colour.
     hovered: Option<(usize, Game)>,
+    /// The row under the pointer. It shows the button of the account menu.
+    hovered_row: Option<usize>,
+    /// The text field of the form that is open.
+    field: Option<(FormKey, Entity<TextField>)>,
     /// The height of the content at the last look.
     height: Rc<Cell<Pixels>>,
 }
 
 impl PopupView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        cx.observe_global::<AppState>(|_, cx| cx.notify()).detach();
-        Self {
-            focus,
+        cx.observe_global_in::<AppState>(window, |view, window, cx| {
+            view.follow_focus(window, cx);
+            cx.notify();
+        })
+        .detach();
+        let mut view = Self {
+            focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             hovered: None,
+            hovered_row: None,
+            field: None,
             height: Rc::new(Cell::new(px(0.0))),
+        };
+        view.follow_focus(window, cx);
+        view
+    }
+
+    /// Make or drop the text field, and give the keys to the part that has the
+    /// focus in the model.
+    fn follow_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let model = cx.global::<AppState>().model();
+        let form: Option<FormKey> = match model.screen() {
+            Screen::Adding(_) => Some(None),
+            Screen::Renaming { row, .. } => Some(Some(*row)),
+            _ => None,
+        };
+        let in_field = model.focus() == Some(Focus::Name);
+        if self.field.as_ref().map(|(key, _)| *key) != form {
+            let text = model.name().unwrap_or_default().to_owned();
+            self.field = form.map(|key| {
+                let max = RiotConfig::default().name_max_len;
+                let field = cx.new(|cx| TextField::new(&text, max, cx));
+                cx.observe(&field, |_, field, cx| {
+                    let text = field.read(cx).text().to_owned();
+                    if cx.global::<AppState>().model().name() != Some(text.as_str()) {
+                        cx.global_mut::<AppState>().model_mut().set_name(&text);
+                    }
+                })
+                .detach();
+                (key, field)
+            });
         }
+        let focus = match &self.field {
+            Some((_, field)) if in_field => field.read(cx).focus_handle().clone(),
+            _ => self.focus.clone(),
+        };
+        window.focus(&focus, cx);
     }
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -51,12 +106,14 @@ impl PopupView {
             "tab" if shift => Move::Previous,
             "tab" => Move::Next,
             "escape" => {
-                cx.defer(popup::close);
+                cx.defer(popup::escape);
                 return;
             }
-            "enter" | "space" => {
+            key @ ("enter" | "space") => {
+                // A space in the text field is a letter.
                 if !event.is_held
                     && let Some(focus) = cx.global::<AppState>().model().focus()
+                    && (key == "enter" || focus != Focus::Name)
                 {
                     cx.defer(move |cx| popup::activate(focus, cx));
                 }
@@ -66,7 +123,7 @@ impl PopupView {
         };
         let state = cx.global_mut::<AppState>();
         state.model_mut().move_focus(direction);
-        if let Some(Focus::Game(row, _)) = state.model().focus() {
+        if let Some(Focus::Game(row, _) | Focus::Menu(row)) = state.model().focus() {
             self.scroll.scroll_to_item(row);
         }
     }
@@ -118,13 +175,24 @@ impl PopupView {
     }
 
     fn row(&self, row: usize, name: &str, model: &PopupModel, cx: &Context<Self>) -> Stateful<Div> {
+        if let (Screen::Renaming { row: now, .. }, Some((_, field))) = (model.screen(), &self.field)
+            && *now == row
+        {
+            return rename_row(row, field, model);
+        }
         let running = match model.screen() {
             Screen::Running(target, _) => Some(target),
             _ => None,
         };
-        let is_target = running.is_some_and(|target| target.account == name);
+        let is_target = model.busy_account() == Some(name);
         let is_dim = !model.can_start() && !is_target;
-        let has_focus = matches!(model.focus(), Some(Focus::Game(now, _)) if now == row);
+        let has_focus = matches!(
+            model.focus(),
+            Some(Focus::Game(now, _) | Focus::Menu(now)) if now == row
+        );
+        let has_menu = model.menu() == Some(row);
+        let is_active = has_focus || has_menu;
+        let shows_button = is_active || self.hovered_row == Some(row);
         div()
             .id(("row", row))
             .flex_none()
@@ -135,9 +203,20 @@ impl PopupView {
             .items_center()
             .gap(px(theme::SPACE_CONTROL))
             .rounded(px(theme::RADIUS_CONTROL))
-            .when(is_target || has_focus, |row| row.bg(rgb(theme::BG_HOVER)))
-            .when(model.can_start(), |row| {
-                row.hover(|row| row.bg(rgb(theme::BG_HOVER)))
+            .when(is_target || is_active, |row| row.bg(rgb(theme::BG_HOVER)))
+            .when(model.can_start(), |item| {
+                item.hover(|row| row.bg(rgb(theme::BG_HOVER)))
+                    .on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
+                        if *hovered {
+                            view.hovered_row = Some(row);
+                        } else if view.hovered_row == Some(row) {
+                            view.hovered_row = None;
+                        }
+                        cx.notify();
+                    }))
+                    .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                        cx.defer(move |cx| popup::activate(Focus::Menu(row), cx));
+                    })
             })
             .when(is_dim, |row| row.opacity(theme::OPACITY_DIM_ROW))
             .child(
@@ -148,6 +227,9 @@ impl PopupView {
                     .font_weight(FontWeight::MEDIUM)
                     .child(SharedString::from(name.to_owned())),
             )
+            .when(model.can_start() && shows_button, |item| {
+                item.child(menu_button(row, has_menu, model))
+            })
             .children(
                 [Game::Lol, Game::Valorant].map(|game| {
                     self.game_button(row, game, running.filter(|_| is_target), model, cx)
@@ -166,13 +248,16 @@ impl PopupView {
         let here = (row, game);
         let has_focus = model.focus() == Some(Focus::Game(row, game));
         let can_start = model.can_start();
+        let is_busy = matches!(model.accounts(), Accounts::Names(names)
+            if names.get(row).map(String::as_str) == model.busy_account());
         let in_colour = can_start && (has_focus || self.hovered == Some(here));
         let content = if target.is_some_and(|target| target.game == game) {
             spinner()
         } else {
             let icon = game_icon(game, in_colour, cx);
-            // The other button of the row of the switch is off.
-            let is_off = target.is_some();
+            // In the row of a switch or of a change, the buttons are off. The
+            // other rows are dim as a whole.
+            let is_off = target.is_some() || is_busy;
             div()
                 .when(is_off, |icon| icon.opacity(theme::OPACITY_DISABLED_ICON))
                 .child(icon)
@@ -216,6 +301,203 @@ impl PopupView {
             .child(content)
             .when(has_focus, |button| button.child(focus_ring(0.0)))
     }
+}
+
+/// The button of a row that opens the account menu.
+fn menu_button(row: usize, is_open: bool, model: &PopupModel) -> Stateful<Div> {
+    icon_button(("menu", row), ICON_ELLIPSIS)
+        .when(is_open, |button| button.bg(rgb(theme::BG_CONTROL_HOVER)))
+        .hover(|button| button.bg(rgb(theme::BG_CONTROL_HOVER)))
+        .on_click(move |_, _, cx| {
+            cx.defer(move |cx| popup::activate(Focus::Menu(row), cx));
+        })
+        .when(model.focus() == Some(Focus::Menu(row)), |button| {
+            button.child(focus_ring(0.0))
+        })
+}
+
+/// The row of an account that gets a new name.
+fn rename_row(row: usize, field: &Entity<TextField>, model: &PopupModel) -> Stateful<Div> {
+    div()
+        .id(("row", row))
+        .flex_none()
+        .h(px(theme::ROW_HEIGHT))
+        .pl(px(theme::SPACE))
+        .pr(px(theme::SPACE_CONTROL))
+        .flex()
+        .items_center()
+        .gap(px(theme::SPACE_CONTROL))
+        .child(
+            field_box(field_border(model))
+                .h(px(theme::CONTROL_HEIGHT))
+                .flex_1()
+                .min_w_0()
+                .child(field.clone()),
+        )
+        .child(form_button(0, ui_text::SAVE, model).px(px(theme::SPACE_BAR)))
+}
+
+/// The line around the text field.
+fn field_border(model: &PopupModel) -> u32 {
+    if model.name_in_use() {
+        theme::BORDER_ALERT
+    } else if model.focus() == Some(Focus::Name) {
+        theme::BORDER_FOCUS
+    } else {
+        theme::BORDER_STRONG
+    }
+}
+
+fn field_box(border: u32) -> Div {
+    div()
+        .px(px(theme::SPACE))
+        .flex()
+        .items_center()
+        .rounded(px(theme::RADIUS_CONTROL))
+        .bg(rgb(theme::BG_CANVAS))
+        .border_1()
+        .border_color(rgb(border))
+}
+
+/// A button of a form. It is off while the app cannot use the name.
+fn form_button(index: usize, now: Button, model: &PopupModel) -> Stateful<Div> {
+    let is_on = now.action != Action::UseName || model.can_use_name();
+    let kind = if now.action == Action::UseName {
+        Kind::Main
+    } else {
+        Kind::Secondary
+    };
+    let has_focus = model.focus() == Some(Focus::Action(index));
+    button(("action", index), now.label, kind, has_focus, is_on).when(is_on, |button| {
+        button.on_click(move |event, _, cx| {
+            if event.click_count() <= 1 {
+                cx.defer(move |cx| popup::press_form(index, cx));
+            }
+        })
+    })
+}
+
+/// The form of a new account. While the save runs, it shows only the name.
+fn form(content: AnyElement, border: u32, model: &PopupModel) -> Div {
+    let is_open = matches!(model.screen(), Screen::Adding(_));
+    let help = if model.name_in_use() {
+        small_text(ui_text::NAME_IN_USE).text_color(rgb(theme::TEXT_ALERT))
+    } else {
+        small_text(ui_text::NAME_HELP)
+    };
+    let field = div()
+        .flex()
+        .flex_col()
+        .gap(px(theme::SPACE_LIST))
+        .when(!is_open, |field| field.opacity(theme::OPACITY_DISABLED))
+        .child(small_text(ui_text::NAME_LABEL).text_color(rgb(theme::TEXT_SECONDARY)))
+        .child(field_box(border).h(px(theme::FIELD_HEIGHT)).child(content))
+        .child(help);
+    let form = div()
+        .p(px(theme::SPACE_MESSAGE))
+        .flex()
+        .flex_col()
+        .gap(px(theme::SPACE_MESSAGE))
+        .child(field);
+    if !is_open {
+        return form;
+    }
+    let actions = ui_text::FORM_ACTIONS.into_iter().enumerate();
+    form.child(
+        div()
+            .text_color(rgb(theme::TEXT_SECONDARY))
+            .child(ui_text::FORM_TEXT),
+    )
+    .child(
+        div()
+            .flex()
+            .gap(px(theme::SPACE))
+            .children(actions.map(|(index, now)| form_button(index, now, model).flex_1())),
+    )
+}
+
+/// The top edge of the account menu in the popup. The menu is below its row.
+/// When there is no space, it is above the row, or as low as possible.
+/// `scroll` is the offset of the list. It is zero or negative.
+fn menu_top(row: usize, rows: usize, scroll: f32) -> f32 {
+    let row_top = theme::BAR_HEIGHT
+        + theme::SPACE_LIST
+        + row as f32 * (theme::ROW_HEIGHT + theme::SPACE_ROW)
+        + scroll;
+    let below = row_top + theme::ROW_HEIGHT;
+    let above = row_top - theme::MENU_HEIGHT;
+    let popup = theme::list_height(rows) + 2.0 * theme::BAR_HEIGHT;
+    let last = popup - theme::MENU_HEIGHT - theme::SPACE_CONTROL;
+    if below <= last {
+        below
+    } else if above >= theme::SPACE_CONTROL {
+        above
+    } else {
+        last
+    }
+}
+
+/// The account menu. The part around it catches each click, and a click there
+/// closes only the menu.
+fn account_menu(top: f32, model: &PopupModel) -> Div {
+    let items = MENU.map(|item| {
+        let (id, path, colour) = match item {
+            MenuItem::Rename => ("rename", ICON_PENCIL, theme::TEXT_PRIMARY),
+            MenuItem::Remove => ("remove", ICON_TRASH, theme::TEXT_ALERT),
+        };
+        let has_focus = model.focus() == Some(Focus::Item(item));
+        div()
+            .id(id)
+            .h(px(theme::CONTROL_HEIGHT))
+            .px(px(theme::SPACE))
+            .flex()
+            .items_center()
+            .gap(px(theme::SPACE))
+            .rounded(px(theme::RADIUS_CONTROL))
+            .text_color(rgb(colour))
+            .cursor_pointer()
+            .when(has_focus, |item| item.bg(rgb(theme::BG_CONTROL_HOVER)))
+            .hover(|item| item.bg(rgb(theme::BG_CONTROL_HOVER)))
+            .active(|item| item.bg(rgb(theme::BG_CONTROL_PRESSED)))
+            .on_click(move |_, _, cx| {
+                cx.defer(move |cx| popup::activate(Focus::Item(item), cx));
+            })
+            .child(icon(path, colour))
+            .child(ui_text::menu_item(item))
+    });
+    let shadow = |y: f32, blur: f32, colour: u32| BoxShadow {
+        color: rgba(colour).into(),
+        offset: point(px(0.0), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(0.0),
+        inset: false,
+    };
+    let menu = div()
+        .absolute()
+        .top(px(top))
+        .right(px(theme::MENU_RIGHT))
+        .w(px(theme::MENU_WIDTH))
+        .p(px(theme::SPACE_CONTROL))
+        .flex()
+        .flex_col()
+        .rounded(px(theme::RADIUS_POPUP))
+        .bg(rgb(theme::BG_CONTROL))
+        .border_1()
+        .border_color(rgb(theme::BORDER_STRONG))
+        .shadow(vec![
+            shadow(12.0, 32.0, 0x0000_0073),
+            shadow(2.0, 6.0, 0x0000_004D),
+        ])
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .children(items);
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.defer(popup::close_menu))
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.defer(popup::close_menu))
+        .child(menu)
 }
 
 /// The picture of a game, or its short name when the picture is missing.
@@ -277,27 +559,42 @@ fn focus_ring(gap: f32) -> Div {
         .border_color(rgb(theme::BORDER_FOCUS))
 }
 
+/// The look of a button.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Main,
+    Secondary,
+    /// The button erases something.
+    Alert,
+}
+
 /// A button with a text.
 fn button(
     id: impl Into<ElementId>,
     label: &'static str,
-    is_main: bool,
+    kind: Kind,
     has_focus: bool,
+    is_on: bool,
 ) -> Stateful<Div> {
-    let (bg, hover, pressed, text) = if is_main {
-        (
+    let (bg, hover, pressed, text) = match kind {
+        Kind::Main => (
             theme::BG_PRIMARY,
             theme::BG_PRIMARY_HOVER,
             theme::BG_PRIMARY_PRESSED,
             theme::TEXT_ON_PRIMARY,
-        )
-    } else {
-        (
+        ),
+        Kind::Secondary => (
             theme::BG_CONTROL,
             theme::BG_CONTROL_HOVER,
             theme::BG_CONTROL_PRESSED,
             theme::TEXT_PRIMARY,
-        )
+        ),
+        Kind::Alert => (
+            theme::BG_ALERT,
+            theme::BG_ALERT_HOVER,
+            theme::BG_ALERT,
+            theme::TEXT_ALERT,
+        ),
     };
     div()
         .id(id)
@@ -310,18 +607,29 @@ fn button(
         .bg(rgb(bg))
         .text_color(rgb(text))
         .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .hover(move |button| button.bg(rgb(hover)))
-        .active(move |button| button.bg(rgb(pressed)))
+        .when(is_on, |button| {
+            button
+                .cursor_pointer()
+                .hover(move |button| button.bg(rgb(hover)))
+                .active(move |button| button.bg(rgb(pressed)))
+        })
+        .when(!is_on, |button| button.opacity(theme::OPACITY_DISABLED))
         .child(label)
         .when(has_focus, |button| {
-            button.child(focus_ring(if is_main { theme::FOCUS_GAP } else { 0.0 }))
+            // A white ring on a white button needs a space.
+            let gap = if kind == Kind::Main {
+                theme::FOCUS_GAP
+            } else {
+                0.0
+            };
+            button.child(focus_ring(gap))
         })
 }
 
-fn close_button(model: &PopupModel) -> Stateful<Div> {
+/// A button with only an icon.
+fn icon_button(id: impl Into<ElementId>, path: &'static str) -> Stateful<Div> {
     div()
-        .id("close")
+        .id(id)
         .relative()
         .flex_none()
         .w(px(theme::CLOSE_WIDTH))
@@ -331,17 +639,21 @@ fn close_button(model: &PopupModel) -> Stateful<Div> {
         .justify_center()
         .rounded(px(theme::RADIUS_CONTROL))
         .cursor_pointer()
-        .hover(|button| button.bg(rgb(theme::BG_CONTROL)))
         .active(|button| button.bg(rgb(theme::BG_CONTROL_PRESSED)))
+        .child(icon(path, theme::TEXT_SECONDARY))
+}
+
+fn close_button(model: &PopupModel) -> Stateful<Div> {
+    icon_button("close", ICON_CLOSE)
+        .hover(|button| button.bg(rgb(theme::BG_CONTROL)))
         .on_click(|_, _, cx| cx.defer(popup::close))
-        .child(icon(ICON_CLOSE, theme::TEXT_SECONDARY))
         .when(model.focus() == Some(Focus::Close), |button| {
             button.child(focus_ring(0.0))
         })
 }
 
-/// The header: the app, or the account and the game of a message.
-fn header(model: &PopupModel, is_message: bool, cx: &App) -> Div {
+/// The header: the app, the account and the game of a message, or a title.
+fn header(model: &PopupModel, cx: &App) -> Div {
     let title = |text: SharedString| {
         div()
             .flex_1()
@@ -360,12 +672,13 @@ fn header(model: &PopupModel, is_message: bool, cx: &App) -> Div {
         .gap(px(theme::SPACE))
         .border_b_1()
         .border_color(rgb(theme::BORDER_DEFAULT));
-    let bar = match model.target().filter(|_| is_message) {
-        Some(target) => bar
+    let bar = match model.header() {
+        Header::Title(text) => bar.pl(px(theme::SPACE_MESSAGE)).child(title(text.into())),
+        Header::Target(target) => bar
             .child(game_icon(target.game, true, cx))
             .child(title(target.account.clone().into()))
             .child(small_text(ui_text::game_name(target.game))),
-        None => bar
+        Header::App => bar
             .child(icon(ICON_MARK, theme::TEXT_PRIMARY))
             .child(title(APP_NAME.into())),
     };
@@ -415,10 +728,15 @@ fn message(message: &Message, model: &PopupModel) -> Div {
         _ => None,
     };
     let actions = message.actions.iter().enumerate().map(|(index, action)| {
-        let is_main = index == 0 && action.action != Action::Cancel;
+        let kind = match action.action {
+            Action::Remove => Kind::Alert,
+            Action::Cancel => Kind::Secondary,
+            _ if index == 0 => Kind::Main,
+            _ => Kind::Secondary,
+        };
         let has_focus = model.focus() == Some(Focus::Action(index));
         let shown = message.clone();
-        button(("action", index), action.label, is_main, has_focus)
+        button(("action", index), action.label, kind, has_focus, true)
             .on_click(move |event, _, cx| {
                 // The second click of a double click is not an answer to the
                 // question that comes after the first one.
@@ -439,7 +757,7 @@ fn message(message: &Message, model: &PopupModel) -> Div {
         .child(div().flex().gap(px(theme::SPACE)).children(actions))
 }
 
-/// The footer: "Quit", or the steps of a switch, or the result.
+/// The footer: "Add account" and "Quit", or the steps, or the result.
 fn footer(model: &PopupModel) -> Div {
     let (on, status) = match model.screen() {
         Screen::Running(_, step) => (
@@ -451,6 +769,17 @@ fn footer(model: &PopupModel) -> Div {
             Some((
                 icon(ICON_CHECK, theme::TEXT_PRIMARY).into_any_element(),
                 ui_text::done(target.game),
+            )),
+        ),
+        Screen::Working(_, step) => (
+            ui_text::save_step_number(*step),
+            Some((spinner(), ui_text::work_step(*step))),
+        ),
+        Screen::Saved(name, kind) => (
+            ui_text::STEP_COUNT,
+            Some((
+                icon(ICON_CHECK, theme::TEXT_PRIMARY).into_any_element(),
+                ui_text::saved(name, *kind),
             )),
         ),
         _ => (0, None),
@@ -466,10 +795,30 @@ fn footer(model: &PopupModel) -> Div {
             .border_t_1()
             .border_color(rgb(theme::BORDER_DEFAULT))
             .px(px(theme::SPACE_LIST))
-            .justify_end()
-            .child(quit_button(model));
+            .justify_between()
+            .map(|footer| {
+                // A row has no space for a text below its field.
+                if model.name_in_use() {
+                    footer.child(
+                        small_text(ui_text::NAME_IN_USE_SHORT)
+                            .px(px(theme::SPACE))
+                            .text_color(rgb(theme::TEXT_ALERT)),
+                    )
+                } else {
+                    footer
+                        .child(footer_button(Focus::Add, Some(ICON_PLUS), model))
+                        .child(footer_button(Focus::Quit, None, model))
+                }
+            });
     };
-    let is_done = on == ui_text::STEP_COUNT && matches!(model.screen(), Screen::Done(_));
+    // A bar without a space between the parts: the result, or a change that
+    // has only one step.
+    let is_whole = matches!(
+        model.screen(),
+        Screen::Done(_)
+            | Screen::Saved(..)
+            | Screen::Working(Work::Rename { .. } | Work::Remove(_), _)
+    );
     let steps = div()
         .absolute()
         .top_0()
@@ -477,7 +826,7 @@ fn footer(model: &PopupModel) -> Div {
         .right_0()
         .h(px(theme::STEP_HEIGHT))
         .flex()
-        .when(!is_done, |steps| steps.gap(px(theme::SPACE_ROW)))
+        .when(!is_whole, |steps| steps.gap(px(theme::SPACE_ROW)))
         .children((0..ui_text::STEP_COUNT).map(|step| {
             div().flex_1().h_full().bg(rgb(if step < on {
                 theme::TEXT_PRIMARY
@@ -495,23 +844,30 @@ fn footer(model: &PopupModel) -> Div {
         .child(div().flex_1().min_w_0().truncate().child(text))
 }
 
-fn quit_button(model: &PopupModel) -> Stateful<Div> {
+/// A button of the footer: "Add account" or "Quit".
+fn footer_button(focus: Focus, path: Option<&'static str>, model: &PopupModel) -> Stateful<Div> {
+    let (id, label) = match focus {
+        Focus::Add => ("add", ui_text::ADD_ACCOUNT),
+        _ => ("quit", ui_text::QUIT),
+    };
     div()
-        .id("quit")
+        .id(id)
         .relative()
         .h(px(theme::CONTROL_HEIGHT))
         .px(px(theme::SPACE))
         .flex()
         .items_center()
+        .gap(px(theme::SPACE_LIST))
         .rounded(px(theme::RADIUS_CONTROL))
         .text_color(rgb(theme::TEXT_SECONDARY))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .hover(|button| button.bg(rgb(theme::BG_CONTROL)))
         .active(|button| button.bg(rgb(theme::BG_CONTROL_PRESSED)))
-        .on_click(|_, _, cx| cx.defer(|cx| popup::activate(Focus::Quit, cx)))
-        .child(ui_text::QUIT)
-        .when(model.focus() == Some(Focus::Quit), |button| {
+        .on_click(move |_, _, cx| cx.defer(move |cx| popup::activate(focus, cx)))
+        .children(path.map(|path| icon(path, theme::TEXT_SECONDARY)))
+        .child(label)
+        .when(model.focus() == Some(focus), |button| {
             button.child(focus_ring(0.0))
         })
 }
@@ -522,6 +878,18 @@ impl Render for PopupView {
         let now = model.message();
         let body = match (&now, model.accounts()) {
             (Some(now), _) => div().child(message(now, &model)),
+            _ if matches!(model.screen(), Screen::Adding(_)) => {
+                let field = self.field.as_ref().map(|(_, field)| field.clone());
+                let content = div().size_full().children(field).into_any_element();
+                div().child(form(content, field_border(&model), &model))
+            }
+            _ if matches!(model.screen(), Screen::Working(Work::Add(_), _)) => {
+                let name = model.busy_account().unwrap_or_default().to_owned();
+                let content = div().truncate().child(name).into_any_element();
+                div()
+                    .child(form(content, theme::BORDER_STRONG, &model))
+                    .child(footer(&model))
+            }
             (None, Accounts::Names(names)) => div()
                 .child(self.rows(names, &model, cx))
                 .child(footer(&model)),
@@ -552,8 +920,16 @@ impl Render for PopupView {
             .overflow_hidden()
             .bg(rgb(theme::BG_PANEL))
             .child(measure)
-            .child(header(&model, now.is_some(), cx))
+            .child(header(&model, cx))
             .child(body)
+            .children(model.menu().map(|row| {
+                let rows = match model.accounts() {
+                    Accounts::Names(names) => names.len(),
+                    Accounts::Unreadable(_) => 0,
+                };
+                let scroll = f32::from(self.scroll.offset().y);
+                account_menu(menu_top(row, rows, scroll), &model)
+            }))
             .child(
                 // The line around the popup takes no space from the content.
                 div()
@@ -577,5 +953,27 @@ impl Render for PopupView {
             .line_height(px(theme::TEXT_LINE))
             .text_color(rgb(theme::TEXT_PRIMARY))
             .child(panel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_menu_stays_in_the_popup() {
+        // The drawing has three rows and the menu of the second one.
+        assert_eq!(menu_top(1, 3, 0.0), 120.0);
+        for rows in 1..=12_usize {
+            for row in 0..rows {
+                // The list scrolls so far that the row is in sight.
+                let hidden = (row + 1).saturating_sub(theme::MAX_ROWS);
+                let scroll = -(hidden as f32) * (theme::ROW_HEIGHT + theme::SPACE_ROW);
+                let top = menu_top(row, rows, scroll);
+                let popup = theme::list_height(rows) + 2.0 * theme::BAR_HEIGHT;
+                assert!(top >= theme::SPACE_CONTROL, "{row} of {rows}");
+                assert!(top + theme::MENU_HEIGHT <= popup, "{row} of {rows}");
+            }
+        }
     }
 }

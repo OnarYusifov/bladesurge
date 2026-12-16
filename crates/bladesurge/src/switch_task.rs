@@ -16,8 +16,9 @@ use bladesurge_core::riot::prompts::{Question, SwitchPrompts, WaitControl};
 use bladesurge_core::riot::switch::{SwitchObserver, SwitchOutcome, SwitchStep};
 use futures::channel::mpsc::UnboundedSender;
 
-use crate::popup_model::{SwitchEnd, SwitchEvent, Target};
+use crate::popup_model::{SwitchEnd, SwitchEvent, Target, WorkEnd};
 use crate::switch_parts::RunError;
+use crate::work::{Work, WorkError, WorkResult, WorkStep};
 
 /// The state of the [`QuitGate`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -62,6 +63,19 @@ impl QuitGate {
             *state = GateState::Critical;
             true
         })
+    }
+
+    /// Start or end the critical part. When the app quits, a start of the
+    /// critical part unwinds the thread.
+    fn mark(&self, is_critical: bool) {
+        if !is_critical {
+            self.leave();
+        } else if !self.enter() {
+            // The app quits now, and nothing changed. The unwind erases the
+            // key and the sessions of the open vault. It prints nothing, and
+            // `spawn` catches it.
+            resume_unwind(Box::new(AppQuits));
+        }
     }
 
     /// End the critical part.
@@ -140,17 +154,10 @@ struct TaskObserver {
 
 impl SwitchObserver for TaskObserver {
     fn step(&self, step: SwitchStep) {
-        match step {
-            SwitchStep::ClosingClient | SwitchStep::RestoringSession => {
-                if !self.gate.enter() {
-                    // The app quits now, and nothing changed. The unwind
-                    // erases the key and the sessions of the open vault. It
-                    // prints nothing, and `start` catches it.
-                    resume_unwind(Box::new(AppQuits));
-                }
-            }
-            SwitchStep::UnlockPrompt | SwitchStep::WaitingForSignIn => self.gate.leave(),
-        }
+        self.gate.mark(matches!(
+            step,
+            SwitchStep::ClosingClient | SwitchStep::RestoringSession
+        ));
         let _ = self.events.unbounded_send(SwitchEvent::Step(step));
     }
 }
@@ -175,27 +182,58 @@ where
         answers: receiver,
         cancelled: Arc::clone(&cancelled),
     };
-    let last = events.clone();
+    let observer = TaskObserver {
+        events: events.clone(),
+        gate: Arc::clone(&gate),
+    };
+    let body = move || {
+        SwitchEvent::End(match run(&target, &prompts, &observer) {
+            Ok(outcome) => SwitchEnd::Finished(outcome),
+            Err(error) => SwitchEnd::Failed(error),
+        })
+    };
+    spawn(gate, events, body, SwitchEvent::End(SwitchEnd::Crashed));
+    SwitchTask { answers, cancelled }
+}
+
+/// Start a change of the account list on its own thread. The last event is
+/// always `WorkEnd`, also after a panic.
+pub fn start_work<F>(work: Work, gate: Arc<QuitGate>, events: UnboundedSender<SwitchEvent>, run: F)
+where
+    F: FnOnce(&Work, &dyn Fn(WorkStep)) -> Result<WorkResult, WorkError> + Send + 'static,
+{
+    let (step_gate, step_events) = (Arc::clone(&gate), events.clone());
+    let body = move || {
+        let step = |step: WorkStep| {
+            step_gate.mark(step.is_critical());
+            let _ = step_events.unbounded_send(SwitchEvent::WorkStep(step));
+        };
+        SwitchEvent::WorkEnd(match run(&work, &step) {
+            Ok(result) => WorkEnd::Finished(result),
+            Err(error) => WorkEnd::Failed(error),
+        })
+    };
+    spawn(gate, events, body, SwitchEvent::WorkEnd(WorkEnd::Crashed));
+}
+
+/// Run `body` on a thread and send its event. A panic sends `crashed`.
+fn spawn(
+    gate: Arc<QuitGate>,
+    events: UnboundedSender<SwitchEvent>,
+    body: impl FnOnce() -> SwitchEvent + Send + 'static,
+    crashed: SwitchEvent,
+) {
+    let (last, crashed_too) = (events.clone(), crashed.clone());
     let spawned = thread::Builder::new()
         .name("switch".to_owned())
         .spawn(move || {
-            let observer = TaskObserver {
-                events: events.clone(),
-                gate: Arc::clone(&gate),
-            };
-            let result = catch_unwind(AssertUnwindSafe(|| run(&target, &prompts, &observer)));
+            let end = catch_unwind(AssertUnwindSafe(body)).unwrap_or(crashed);
             gate.leave();
-            let end = match result {
-                Ok(Ok(outcome)) => SwitchEnd::Finished(outcome),
-                Ok(Err(error)) => SwitchEnd::Failed(error),
-                Err(_) => SwitchEnd::Crashed,
-            };
-            let _ = events.unbounded_send(SwitchEvent::End(end));
+            let _ = events.unbounded_send(end);
         });
     if spawned.is_err() {
-        let _ = last.unbounded_send(SwitchEvent::End(SwitchEnd::Crashed));
+        let _ = last.unbounded_send(crashed_too);
     }
-    SwitchTask { answers, cancelled }
 }
 
 #[cfg(test)]
@@ -352,6 +390,42 @@ mod tests {
         });
         assert_eq!(next(&mut events), SwitchEvent::End(SwitchEnd::Crashed));
         assert!(erased.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_change_of_the_list_sends_its_steps_and_holds_the_gate() {
+        let (sender, mut events) = unbounded();
+        let gate = Arc::new(QuitGate::default());
+        let inner = Arc::clone(&gate);
+        let work = Work::Remove("Main#EUW".to_owned());
+        start_work(work, Arc::clone(&gate), sender, move |work, step| {
+            assert_eq!(work.account(), "Main#EUW");
+            step(WorkStep::Write);
+            assert!(!inner.try_quit());
+            Ok(WorkResult::Removed)
+        });
+        assert_eq!(next(&mut events), SwitchEvent::WorkStep(WorkStep::Write));
+        assert_eq!(
+            next(&mut events),
+            SwitchEvent::WorkEnd(WorkEnd::Finished(WorkResult::Removed))
+        );
+        assert!(gate.try_quit());
+    }
+
+    #[test]
+    fn a_quit_at_the_gesture_stops_the_write() {
+        let (sender, mut events) = unbounded();
+        let gate = Arc::new(QuitGate::default());
+        let inner = Arc::clone(&gate);
+        let work = Work::Remove("Main#EUW".to_owned());
+        start_work(work, gate, sender, move |_, step| {
+            step(WorkStep::Unlock);
+            assert!(inner.try_quit());
+            step(WorkStep::Write);
+            unreachable!("the write must not start");
+        });
+        assert_eq!(next(&mut events), SwitchEvent::WorkStep(WorkStep::Unlock));
+        assert_eq!(next(&mut events), SwitchEvent::WorkEnd(WorkEnd::Crashed));
     }
 
     #[test]

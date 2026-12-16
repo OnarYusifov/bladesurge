@@ -31,7 +31,7 @@ use crate::switch_parts::RunError;
 use crate::vault_file::{FileVaultStore, default_vault_path};
 
 /// The path of the real vault file. `None` if `%LOCALAPPDATA%` is not set.
-fn real_vault_path() -> Option<PathBuf> {
+pub fn real_vault_path() -> Option<PathBuf> {
     std::env::var_os(config::LOCAL_APP_DATA_VAR)
         .map(PathBuf::from)
         .map(|local| default_vault_path(&local))
@@ -133,7 +133,7 @@ impl SaveObserver for PrintObserver {
 /// of the wait do not give this knowledge, so they have no such note. The
 /// error `QuitNotConfirmed` has its own note: the client can be open or
 /// closed, and nothing is saved.
-fn closed_note(close_began: bool, error: &SaveError) -> Option<&'static str> {
+pub fn closed_note(close_began: bool, error: &SaveError) -> Option<&'static str> {
     if close_began && matches!(error, SaveError::QuitNotConfirmed) {
         return Some(
             "Riot Client can be open or closed. The session stays in the session file. Look at Riot Client.",
@@ -171,74 +171,84 @@ fn outcome_lines(outcome: &SaveOutcome, given: &str) -> Vec<String> {
     }
 }
 
-/// Close Riot Client and save the active account. Give the exit code of the
-/// program: 0 for a save, 1 for an error.
-pub fn save_active(name: &str) -> i32 {
-    // SAFETY: RoInitialize starts the Windows Runtime for this thread. It
-    // runs before any other Windows Runtime call and before GPUI starts.
-    // An error means that the thread has a mode already, which is fine.
-    let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+/// The reasons why a real save does not run or fails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RealSaveError {
+    /// A switch or another change runs, in the app or in a command.
+    Busy,
+    /// The folder for the local app data is not known.
+    NoLocalAppData,
+    /// The save failed.
+    Save(SaveError),
+}
 
-    let Some(_one) = single_instance::acquire(config::CHANGE_MUTEX_NAME) else {
-        println!("{}", RunError::Busy);
-        return 1;
-    };
-    let Some(local) = std::env::var_os(config::LOCAL_APP_DATA_VAR).map(PathBuf::from) else {
-        println!("The app cannot find the folder for the local app data.");
-        return 1;
-    };
+/// Close Riot Client and save the active account into the real vault. The
+/// command and the popup use this function. It blocks.
+pub fn real_save(name: &str, observer: &dyn SaveObserver) -> Result<SaveOutcome, RealSaveError> {
+    let _one = single_instance::acquire(config::CHANGE_MUTEX_NAME).ok_or(RealSaveError::Busy)?;
+    let local = std::env::var_os(config::LOCAL_APP_DATA_VAR)
+        .map(PathBuf::from)
+        .ok_or(RealSaveError::NoLocalAppData)?;
+    // SAFETY: RoInitialize starts the Windows Runtime for this thread. It
+    // runs before the Windows Hello call of the same thread. An error means
+    // that the thread has a mode already, which is fine.
+    let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
     // A crash can leave a temporary file of a write. Remove it now. A
     // failure stops nothing.
     RiotFileWriter::from_local_app_data(&local).clean_leftovers();
     let vault_path = default_vault_path(&local);
-    let vault_exists = vault_path.exists();
     // A vault that exists opens only with the key that exists. A missing key
     // then gives an error and not a new key. The first save makes the vault
     // in this run, so one source that can make the key is correct there. Do
     // not copy this for a vault that exists: an unlock of such a vault must
     // use `KeyMode::OpenOnly`.
-    let mode = if vault_exists {
+    let mode = if vault_path.exists() {
         KeyMode::OpenOnly
     } else {
         KeyMode::CreateIfMissing
     };
     let keys = HelloKeySource::new(config::HELLO_KEY_NAME, mode);
     let vault = Vault::new(keys, FileVaultStore::new(vault_path));
-
-    let riot_config = RiotConfig::default();
-    let files = RiotFiles::from_local_app_data(&local);
-    let lockfile = RiotLockfile::from_local_app_data(&local);
-    let observer = PrintObserver {
-        close_began: Cell::new(false),
-    };
     let deps = SaveDeps {
-        config: &riot_config,
-        files: &files,
-        lockfile: &lockfile,
+        config: &RiotConfig::default(),
+        files: &RiotFiles::from_local_app_data(&local),
+        lockfile: &RiotLockfile::from_local_app_data(&local),
         processes: &ToolhelpProcesses,
         api: &UreqConnector,
         clock: &SystemClock,
-        observer: &observer,
+        observer,
     };
+    run_save(&deps, &vault, name).map_err(RealSaveError::Save)
+}
 
+/// The command `--save-active`. Give the exit code of the program: 0 for a
+/// save, 1 for an error.
+pub fn save_active(name: &str) -> i32 {
+    let observer = PrintObserver {
+        close_began: Cell::new(false),
+    };
     println!(
         "This command closes Riot Client. Close the game first. Windows Hello asks for your gesture."
     );
-    match run_save(&deps, &vault, name) {
+    match real_save(name, &observer) {
         Ok(outcome) => {
             for line in outcome_lines(&outcome, name) {
                 println!("{line}");
             }
-            0
+            return 0;
         }
-        Err(error) => {
+        Err(RealSaveError::Busy) => println!("{}", RunError::Busy),
+        Err(RealSaveError::NoLocalAppData) => {
+            println!("The app cannot find the folder for the local app data.");
+        }
+        Err(RealSaveError::Save(error)) => {
             println!("{error}");
             if let Some(note) = closed_note(observer.close_began.get(), &error) {
                 println!("{note}");
             }
-            1
         }
     }
+    1
 }
 
 #[cfg(test)]
