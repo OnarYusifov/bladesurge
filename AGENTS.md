@@ -43,7 +43,7 @@ Bladesurge is a small tray app for Windows. It switches the Riot account in Riot
 - **Riot Client changes.** Riot does not document the session file. An update of Riot Client can change it. Keep the knowledge of the file format in one module. Tests use synthetic files.
 - **Account names.** Do not write the Riot ID of an account in the code, the docs or an issue. Examples use synthetic names, such as `Main#EUW`.
 - **Stack.** Rust with GPUI is decided. Each other package comes with an issue. Do not add a package without an issue.
-- **Design.** The design is minimal. It has no eyebrow text (the small label above a heading). The visual design is decided in #11. Do not decide a layout alone.
+- **Design.** The design is minimal. It has no eyebrow text (the small label above a heading). The design is in `DESIGN.md`. Do not decide a layout alone.
 
 ## Rules
 
@@ -81,7 +81,7 @@ This is a short copy of the rules in #1.
 | `docs/riot-session.md` | How Riot Client keeps a session, the local API, the processes, and the sequences of a save and a restore |
 | `docs/vault.md` | The vault key from Windows Hello, the cipher, the file format, the fallback and the threat model |
 | `docs/architecture.md` | The two crates, the modules of the app, and the rule for the core |
-| `DESIGN.md` | The visual design and the screens (after #11) |
+| `DESIGN.md` | The visual design, the components, the behaviour of the popup and the UI text |
 | `.claude/agents/` | The Claude agent roles: lead, worker, reviewer, Explore, test-runner. The workflow is in `CLAUDE.md` |
 
 ## How to write STE
