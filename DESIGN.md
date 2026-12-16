@@ -115,8 +115,8 @@ The order from top to bottom: the header, the account rows, the LoL settings row
 
 ### The steps of a switch
 
-1. `Riot Client closes`
-2. `Use your Windows Hello gesture`
+1. `Use your Windows Hello gesture`
+2. `Riot Client closes`
 3. `Bladesurge restores the session`
 4. `Riot Client signs in`
 5. The result: `<game> starts`
@@ -138,7 +138,7 @@ A wait shows `Bladesurge waits` and the time that is left.
 
 | Title | Text | Actions |
 |---|---|---|
-| The unlock was cancelled | Riot Client is closed. `<active>` is still the active account. | Try again, Close |
+| The unlock was cancelled | Nothing changed. `<active>` is still the active account. | Try again, Close |
 | Riot Client did not close | Close Riot Client in Task Manager. Then try again. | Try again, Cancel |
 | The session is not restored | Bladesurge cannot write the session files. `<active>` is still the active account. | Try again, Close |
 | A different account is signed in | Riot Client did not sign in to `<account>`. Sign in to `<account>` again. | Sign in, Close |

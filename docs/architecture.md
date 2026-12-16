@@ -6,7 +6,7 @@ Bladesurge is a Cargo workspace with two crates.
 
 | Crate | Type | Content |
 |---|---|---|
-| `bladesurge-core` | Library | The logic. The module `vault` holds the file format, the cipher, the key derivation and the records (#8). The module `riot` holds all knowledge of Riot Client: the session files, the lockfile, the calls of the local API, the process names, and the sequence of a save (#9). The sequence of an account switch comes later (#10). |
+| `bladesurge-core` | Library | The logic. The module `vault` holds the file format, the cipher, the key derivation and the records (#8). The module `riot` holds all knowledge of Riot Client: the session files, the lockfile, the calls of the local API, the process names, the sequence of a save (#9) and the sequence of a switch (#10). |
 | `bladesurge` | Program | The tray app: the tray icon, the popup and the Windows code. It uses the core. |
 
 ## The rule for the core
