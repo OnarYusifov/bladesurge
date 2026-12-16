@@ -93,8 +93,18 @@ pub fn wait_for_exit(
     clock: &dyn Clock,
     config: &RiotConfig,
 ) -> Result<WaitResult, ProcessError> {
+    wait_for_exit_within(processes, clock, config, config.exit_wait)
+}
+
+/// The same wait as [`wait_for_exit`], with a wait time that the caller gives.
+pub fn wait_for_exit_within(
+    processes: &dyn ProcessSource,
+    clock: &dyn Clock,
+    config: &RiotConfig,
+    wait: Duration,
+) -> Result<WaitResult, ProcessError> {
     let interval = config.poll_interval.as_millis().max(1);
-    let waits = config.exit_wait.as_millis().div_ceil(interval);
+    let waits = wait.as_millis().div_ceil(interval);
     let mut waited = 0;
     loop {
         if running_clients(&processes.list()?, config).is_empty() {
