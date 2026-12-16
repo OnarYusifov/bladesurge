@@ -25,6 +25,7 @@ use crate::hello::{HelloKeySource, KeyMode};
 use crate::processes::ToolhelpProcesses;
 use crate::riot_api::UreqConnector;
 use crate::riot_files::{RiotFiles, RiotLockfile};
+use crate::riot_writer::RiotFileWriter;
 use crate::vault_file::{FileVaultStore, default_vault_path};
 
 /// The path of the real vault file. `None` if `%LOCALAPPDATA%` is not set.
@@ -168,6 +169,9 @@ pub fn save_active(name: &str) -> i32 {
         println!("The app cannot find the folder for the local app data.");
         return 1;
     };
+    // A crash can leave a temporary file of a write. Remove it now. A
+    // failure stops nothing.
+    RiotFileWriter::from_local_app_data(&local).clean_leftovers();
     let vault_path = default_vault_path(&local);
     let vault_exists = vault_path.exists();
     // A vault that exists opens only with the key that exists. A missing key

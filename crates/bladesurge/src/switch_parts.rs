@@ -64,6 +64,12 @@ impl RealParts {
         }
     }
 
+    /// Remove the leftover temporary files of the writer. A failure stops
+    /// nothing.
+    pub fn clean_leftovers(&self) -> usize {
+        self.writer.clean_leftovers()
+    }
+
     /// The things that `switch_account` needs.
     pub fn deps<'a>(
         &'a self,
@@ -164,6 +170,8 @@ pub fn run_switch_in(
         FileVaultStore::new(default_vault_path(local_app_data)),
     );
     let parts = RealParts::new(local_app_data, program_data, riot_config);
+    // A crash can leave a temporary file of a write. Remove it now.
+    parts.clean_leftovers();
     switch_account(&parts.deps(prompts, observer), &vault, account, game).map_err(RunError::Switch)
 }
 
@@ -220,6 +228,43 @@ mod tests {
         // The run wrote nothing.
         assert!(!dir.join("local").exists());
         assert!(!dir.join("program").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_run_removes_the_leftovers_of_the_writer_first() {
+        let dir = std::env::temp_dir().join(format!(
+            "bladesurge-parts-clean-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let local = dir.join("local");
+        let client = local.join(config::RIOT_CLIENT_DATA_DIR);
+        let lol = local.join(config::LOL_DATA_DIR);
+        std::fs::create_dir_all(client.join("sub")).expect("folder");
+        std::fs::create_dir_all(&lol).expect("folder");
+        let name = format!("bladesurge-write-{}-1.tmp", std::process::id());
+        for folder in [client.join("sub"), lol.clone()] {
+            std::fs::write(folder.join(&name), b"old").expect("write");
+        }
+        std::fs::write(client.join("keep.txt"), b"keep").expect("write");
+        let prompts = CountingPrompts {
+            calls: Cell::new(0),
+        };
+        let result = run_switch_in(
+            &local,
+            &dir.join("program"),
+            RiotConfig::default(),
+            "Main#EUW",
+            Game::Lol,
+            &prompts,
+            &NoSwitchObserver,
+        );
+        // There is no vault, so the switch stops. The cleanup ran before.
+        assert!(result.is_err());
+        assert!(!client.join("sub").join(&name).exists());
+        assert!(!lol.join(&name).exists());
+        assert!(client.join("keep.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
