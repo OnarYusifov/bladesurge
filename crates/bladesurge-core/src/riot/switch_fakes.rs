@@ -109,6 +109,8 @@ pub(crate) struct Sim {
     pub(crate) key_error: Cell<Option<KeySourceError>>,
     pub(crate) after_unlock: Hook,
     pub(crate) fail_vault_write: Cell<bool>,
+    /// The process list fails after the quit call.
+    pub(crate) list_fails_after_quit: Cell<bool>,
 
     // The time and the steps.
     pub(crate) slept: Cell<Duration>,
@@ -167,6 +169,7 @@ impl Sim {
             key_error: Cell::new(None),
             after_unlock: RefCell::new(None),
             fail_vault_write: Cell::new(false),
+            list_fails_after_quit: Cell::new(false),
             slept: Cell::new(Duration::ZERO),
             steps: RefCell::new(Vec::new()),
         }
@@ -352,6 +355,9 @@ impl LockfileSource for Sim {
 
 impl ProcessSource for Sim {
     fn list(&self) -> Result<Vec<ProcessInfo>, ProcessError> {
+        if self.list_fails_after_quit.get() && self.quits.get() > 0 {
+            return Err(ProcessError { os_code: Some(5) });
+        }
         Ok(self.processes.borrow().clone())
     }
 }
