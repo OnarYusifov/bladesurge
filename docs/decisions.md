@@ -125,6 +125,7 @@ All decisions, with the date, the reason and the issue. **Default** means that C
 | The active account is not in the vault (#10) | The switch stops. It does not add accounts | The app must not lose a session, and a new account needs a name. |
 | Riot Client does not accept the session in its file (#10) | The app waits 5 seconds, then it asks. After a "yes", it removes the session and does not save it. A record in the vault stays | Without the question, a session is lost when Riot Client is only slow. With a stop and no question, a dead session blocks each switch. |
 | The merge of the PR of #10 | Onar does the test with two real accounts. If it passes, Claude merges the PR | Onar gave this instruction for this PR. The rule that Onar merges all other PRs stays. |
+| The start of the game (#10) | The switch ends at the page of the game in Riot Client, signed in. Onar presses Play. This replaces "then the game starts" of the first interview | Riot removed the direct start in 2026. A call to the local API that starts the game is not documented and goes around a step of Riot. |
 | "Stay signed in" is off (#10) | The app asks. If Onar continues, the switch does not save the active account | The session file holds nothing to save. |
 
 ## Defaults (2026-12-06)

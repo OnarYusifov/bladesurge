@@ -13,7 +13,7 @@ pub enum Command {
     ListAccounts,
     /// Close Riot Client and save the active account under this name.
     SaveActive(String),
-    /// Switch to the saved account with this name and start the game.
+    /// Switch to the saved account with this name and open Riot Client at the game.
     Switch(String, Game),
 }
 

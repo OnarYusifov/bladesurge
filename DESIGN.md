@@ -119,7 +119,7 @@ The order from top to bottom: the header, the account rows, the LoL settings row
 2. `Riot Client closes`
 3. `Bladesurge restores the session`
 4. `Riot Client signs in`
-5. The result: `<game> starts`
+5. The result: `<game> is ready. Press Play.`
 
 A save uses the same footer. The first account needs two gestures: `Use your Windows Hello gesture (1 of 2)`. The result is `<account> is saved`.
 

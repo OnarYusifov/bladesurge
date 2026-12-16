@@ -1,6 +1,6 @@
 # Bladesurge
 
-A small tray app for Windows that switches the Riot account in Riot Client. Select an account and a game. Bladesurge closes Riot Client, restores the saved session of that account and starts the game. It saves sessions in an encrypted vault. It does not save passwords.
+A small tray app for Windows that switches the Riot account in Riot Client. Select an account and a game. Bladesurge closes Riot Client, restores the saved session of that account and opens Riot Client at the game. It saves sessions in an encrypted vault. It does not save passwords.
 
 - The rules: issue #1 Working agreement.
 - The workflow: [`CONTRIBUTING.md`](CONTRIBUTING.md).

@@ -1,7 +1,7 @@
 //! The command `--switch "<name>" lol|val`.
 //!
 //! The command closes Riot Client, restores the saved session of the account
-//! and starts the game. This module is the console part. It prints the steps
+//! and opens Riot Client at the game. This module is the console part. It prints the steps
 //! and the questions, reads the answers, and turns the result into the final
 //! text and the exit code. The wiring is in [`crate::switch_parts`].
 //!
@@ -45,7 +45,7 @@ pub fn step_text(step: SwitchStep) -> &'static str {
         SwitchStep::UnlockPrompt => "Windows Hello asks for your gesture now. Use it.",
         SwitchStep::ClosingClient => "The app closes Riot Client.",
         SwitchStep::RestoringSession => "The app restores the saved session.",
-        SwitchStep::WaitingForSignIn => "The app starts the game and waits for the sign-in.",
+        SwitchStep::WaitingForSignIn => "The app starts Riot Client and waits for the sign-in.",
     }
 }
 
@@ -91,7 +91,7 @@ pub fn wait_lines(left: Duration, first: bool) -> Vec<String> {
 /// The line for the result of the sign-in.
 fn sign_in_line(result: SignInResult) -> &'static str {
     match result {
-        SignInResult::SignedIn => "Riot Client is signed in to the account.",
+        SignInResult::SignedIn => "Riot Client is signed in to the account. Press Play to start the game.",
         SignInResult::OtherAccount => "Riot Client is signed in to a different account.",
         SignInResult::DeadSession => {
             "The saved session is dead. Sign in by hand with \"Stay signed in\". Then save the account again."
@@ -301,7 +301,7 @@ impl<W: Write> SwitchObserver for ConsoleObserver<W> {
                     self.say(CTRL_NOTE);
                 }
             }
-            // The session is restored and the game starts. Ctrl+C works again.
+            // The session is restored and Riot Client starts. Ctrl+C works again.
             SwitchStep::WaitingForSignIn => self.release(),
             SwitchStep::UnlockPrompt | SwitchStep::RestoringSession => {}
         }

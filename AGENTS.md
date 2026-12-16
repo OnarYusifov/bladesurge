@@ -11,7 +11,7 @@ This file gives instructions to all AI agents that work in this repo: Claude, Co
 
 ## Project
 
-Bladesurge is a small tray app for Windows. It switches the Riot account in Riot Client. Onar selects an account and a game in the tray popup. Bladesurge then closes Riot Client, restores the saved session of that account and starts the game. The app saves sessions, not passwords. The sessions stay in an encrypted vault. All decisions are in `docs/decisions.md`.
+Bladesurge is a small tray app for Windows. It switches the Riot account in Riot Client. Onar selects an account and a game in the tray popup. Bladesurge then closes Riot Client, restores the saved session of that account and opens Riot Client at the game. Onar presses Play. The app saves sessions, not passwords. The sessions stay in an encrypted vault. All decisions are in `docs/decisions.md`.
 
 | Topic | Decision | Issue |
 |---|---|---|
@@ -19,7 +19,7 @@ Bladesurge is a small tray app for Windows. It switches the Riot account in Riot
 | Stack | Rust with GPUI. The tray icon comes from the `tray-icon` crate. The spike of #4 proved that they work together | #4 |
 | Sign-in | The app restores a saved session. It never stores and never types a password | #3 |
 | Vault | The sessions are encrypted with AES-256-GCM. Only a Windows Hello gesture gives the key (`KeyCredentialManager`). The design is in `docs/vault.md` | #5 |
-| Tray flow | Each account row has a LoL button and a VAL button. One click, one unlock, then the game starts | #1 |
+| Tray flow | Each account row has a LoL button and a VAL button. One click, one unlock, then Riot Client opens at the game. Onar presses Play | #1, #10 |
 | Game open at a switch | The app asks before it closes a game, only when a match or a champion select can be in progress | #6 |
 | Local API | The app uses the local API of Riot Client for a clean close, the identity of the account and the result of a restore | #3 |
 | Dead session | Onar signs in by hand. The app saves the new session over the old one | #1 |
