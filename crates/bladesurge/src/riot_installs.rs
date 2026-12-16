@@ -110,16 +110,24 @@ impl Installs {
         }
     }
 
-    /// The install folder of League of Legends: the key of `associated_client`
-    /// whose last part is `folder_name`. The key must be an absolute path to
-    /// a folder that exists.
-    pub fn lol_folder(&self, folder_name: &str) -> Result<PathBuf, InstallsError> {
-        self.associated_client
+    /// The install folders of League of Legends: each key of
+    /// `associated_client` whose last part is `folder_name`, in the order of
+    /// the keys. The list can hold an old folder that does not exist and the
+    /// real one. The result holds only the absolute paths to folders that
+    /// exist. It is an error if there is none.
+    pub fn lol_folders(&self, folder_name: &str) -> Result<Vec<PathBuf>, InstallsError> {
+        let folders: Vec<PathBuf> = self
+            .associated_client
             .iter()
             .flat_map(BTreeMap::keys)
             .map(|key| PathBuf::from(key.trim_end_matches(['/', '\\'])))
-            .find(|path| path.is_absolute() && has_name(path, folder_name) && path.is_dir())
-            .ok_or(InstallsError::NoLolFolder)
+            .filter(|path| path.is_absolute() && has_name(path, folder_name) && path.is_dir())
+            .collect();
+        if folders.is_empty() {
+            Err(InstallsError::NoLolFolder)
+        } else {
+            Ok(folders)
+        }
     }
 }
 
@@ -239,7 +247,7 @@ mod tests {
         let installs = parse_installs(b"{}").expect("parse");
         assert_eq!(installs.client_path(NAME), Err(InstallsError::NoClient));
         assert_eq!(
-            installs.lol_folder(config::LOL_INSTALL_FOLDER_NAME),
+            installs.lol_folders(config::LOL_INSTALL_FOLDER_NAME),
             Err(InstallsError::NoLolFolder)
         );
     }
@@ -329,8 +337,27 @@ mod tests {
         let installs =
             parse_installs(json(None, None, &[&valorant, &pbe, &lol]).as_bytes()).expect("parse");
         assert_eq!(
-            installs.lol_folder(config::LOL_INSTALL_FOLDER_NAME),
-            Ok(lol)
+            installs.lol_folders(config::LOL_INSTALL_FOLDER_NAME),
+            Ok(vec![lol])
+        );
+    }
+
+    #[test]
+    fn more_than_one_folder_gives_each_one_that_exists() {
+        // An old folder that does not exist, and the real one (the list of
+        // the PC has such a pair).
+        let dir = TempDir::new();
+        let old = dir.0.join("old").join("League of Legends");
+        let real = dir.0.join("real").join("League of Legends");
+        let second = dir.0.join("second").join("League of Legends");
+        fs::create_dir_all(&real).expect("folder");
+        fs::create_dir_all(&second).expect("folder");
+        let installs =
+            parse_installs(json(None, None, &[&old, &real, &second]).as_bytes()).expect("parse");
+        // The keys come in sorted order: old, real, second.
+        assert_eq!(
+            installs.lol_folders(config::LOL_INSTALL_FOLDER_NAME),
+            Ok(vec![real, second])
         );
     }
 
@@ -345,8 +372,8 @@ mod tests {
         );
         let installs = parse_installs(text.as_bytes()).expect("parse");
         assert_eq!(
-            installs.lol_folder(config::LOL_INSTALL_FOLDER_NAME),
-            Ok(lol)
+            installs.lol_folders(config::LOL_INSTALL_FOLDER_NAME),
+            Ok(vec![lol])
         );
     }
 
@@ -356,7 +383,7 @@ mod tests {
         let lol = dir.0.join("League of Legends");
         let installs = parse_installs(json(None, None, &[&lol]).as_bytes()).expect("parse");
         assert_eq!(
-            installs.lol_folder(config::LOL_INSTALL_FOLDER_NAME),
+            installs.lol_folders(config::LOL_INSTALL_FOLDER_NAME),
             Err(InstallsError::NoLolFolder)
         );
     }
@@ -368,14 +395,14 @@ mod tests {
         fs::create_dir_all(&valorant).expect("folder");
         let installs = parse_installs(json(None, None, &[&valorant]).as_bytes()).expect("parse");
         assert_eq!(
-            installs.lol_folder(config::LOL_INSTALL_FOLDER_NAME),
+            installs.lol_folders(config::LOL_INSTALL_FOLDER_NAME),
             Err(InstallsError::NoLolFolder)
         );
         // A relative key is refused.
         let installs =
             parse_installs(br#"{"associated_client":{"League of Legends":"x"}}"#).expect("parse");
         assert_eq!(
-            installs.lol_folder(config::LOL_INSTALL_FOLDER_NAME),
+            installs.lol_folders(config::LOL_INSTALL_FOLDER_NAME),
             Err(InstallsError::NoLolFolder)
         );
     }
