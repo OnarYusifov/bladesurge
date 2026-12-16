@@ -141,7 +141,7 @@ A wait shows `Bladesurge waits` and the time that is left.
 | The active account does not stay signed in | "Stay signed in" is off in Riot Client. The switch does not save this session. | Switch, Cancel |
 | Riot Client asks for a sign-in | The switch removes the session in its file and does not save it. | Switch, Cancel |
 
-A question can come after a close of the popup. The tray icon then shows "attention", and its tooltip shows the title of the question.
+A question or a wait can come after a close of the popup. The tray icon then shows "attention", and its tooltip tells the reason.
 
 ### Problems during the switch
 
@@ -156,6 +156,7 @@ A question can come after a close of the popup. The tray icon then shows "attent
 | Windows Hello is not available | Set up Windows Hello in the Windows settings. Then try again. | Open settings, Close |
 | Another switch or a save runs | Wait until it ends. Then try again. Nothing changed. | Try again, Close |
 | The old account is not saved | Riot Client is signed in to `<account>`. The session file of the old account had no session. Its old record stays. | Close |
+| The accounts cannot be read | The text of the core. No session changed. The popup shows this when it opens. | Close |
 | The switch stopped | The text of the core, for each other problem. | Close, and "Try again" when it can help |
 
 ### Dead session
@@ -191,6 +192,6 @@ After a cancel, the account row shows `Dead session` and the button `Sign in`.
 - 16 x 16, with a white mark for a dark taskbar and a dark mark for a light taskbar.
 - The taskbar can change its colour while the app runs. The icon follows it.
 - Busy: one blade is dim.
-- Attention: a red dot. A session is dead, a switch has a problem, or a switch asks a question.
+- Attention: a red dot. A session is dead, a switch has a problem, or a switch waits for Onar.
 - "Quit" is off while the session files change.
 - The menu of a right click has `Open Bladesurge`, `Start with Windows` with a check mark, and `Quit`. Windows draws the menu.

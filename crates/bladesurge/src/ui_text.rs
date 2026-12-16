@@ -61,12 +61,6 @@ impl Message {
             ..Self::new(title, text, actions)
         }
     }
-
-    /// The same message with only the button "Close".
-    pub fn with_only_close(mut self) -> Self {
-        self.actions = vec![CLOSE];
-        self
-    }
 }
 
 /// The name of a game.
@@ -135,6 +129,16 @@ pub fn no_accounts() -> Message {
         "No accounts",
         "Sign in to Riot Client with “Stay signed in”. Then add the account.",
         &[button(QUIT, Action::Quit)],
+    )
+}
+
+/// The vault file cannot be read when the popup opens. No switch ran, so there
+/// is nothing to try again.
+pub fn no_list(error: &VaultError) -> Message {
+    Message::problem(
+        "The accounts cannot be read",
+        format!("{error} No session changed."),
+        &[CLOSE],
     )
 }
 
@@ -292,6 +296,11 @@ fn bad_result(outcome: &SwitchOutcome, account: &str) -> Message {
 mod tests {
     use super::*;
     use crate::popup_model::Target;
+    use bladesurge_core::riot::files::{FileError, FileErrorKind, FilesError};
+    use bladesurge_core::riot::identity::IdentityError;
+    use bladesurge_core::riot::launch::StartError;
+    use bladesurge_core::riot::process::ProcessError;
+    use bladesurge_core::riot::restore::{RecordError, RestoreError, Rollback};
 
     fn failed(error: SwitchError) -> SwitchEnd {
         SwitchEnd::Failed(RunError::Switch(error))
@@ -307,7 +316,29 @@ mod tests {
 
     #[test]
     fn each_problem_has_a_title_a_text_and_a_close_button() {
+        let file = FileError {
+            kind: FileErrorKind::Locked,
+            os_code: None,
+        };
+        let restore = |rollback| {
+            failed(SwitchError::Restore(RestoreError {
+                cause: file,
+                rollback,
+            }))
+        };
+        let processes = ProcessError { os_code: None };
         for end in [
+            restore(Rollback::NotNeeded),
+            restore(Rollback::Done),
+            restore(Rollback::Failed),
+            failed(SwitchError::Processes(processes)),
+            failed(SwitchError::ProcessesDuringClose(processes)),
+            failed(SwitchError::Identity(IdentityError::Unknown)),
+            failed(SwitchError::Record(RecordError::NoSession)),
+            failed(SwitchError::RecordAfterClose(RecordError::NoSession)),
+            failed(SwitchError::Files(FilesError::Source(file))),
+            failed(SwitchError::VaultWrite(VaultError::Random)),
+            failed(SwitchError::Start(StartError { os_code: None })),
             SwitchEnd::Failed(RunError::Busy),
             SwitchEnd::Crashed,
             SwitchEnd::Failed(RunError::NoLocalAppData),

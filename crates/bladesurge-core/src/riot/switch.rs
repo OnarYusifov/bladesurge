@@ -352,6 +352,9 @@ pub fn switch_account<K: KeySource, S: VaultStore>(
     }
 
     // Step 4: the unlock, and the checks that need it.
+    if deps.prompts.is_cancelled() {
+        return Err(SwitchError::WaitCancelled);
+    }
     deps.observer.step(SwitchStep::UnlockPrompt);
     let mut unlocked = vault.unlock().map_err(unlock_error)?;
     // The gesture takes time. The account must be the same.
@@ -386,6 +389,9 @@ pub fn switch_account<K: KeySource, S: VaultStore>(
     drop(list);
 
     // Step 6: the close. This is the first change.
+    if deps.prompts.is_cancelled() {
+        return Err(SwitchError::WaitCancelled);
+    }
     deps.observer.step(SwitchStep::ClosingClient);
     let closed = close::close_clients(&CloseDeps {
         config,

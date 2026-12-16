@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use bladesurge_core::riot::launch::Game;
 use bladesurge_core::riot::prompts::Question;
-use bladesurge_core::riot::switch::{SwitchError, SwitchOutcome, SwitchStep};
+use bladesurge_core::riot::switch::{SwitchOutcome, SwitchStep};
 use bladesurge_core::vault::VaultError;
 
 use crate::switch_parts::RunError;
@@ -319,10 +319,10 @@ impl PopupModel {
     /// The state of the tray icon.
     pub fn tray_state(&self) -> TrayState {
         match self.screen {
-            // A question can come after a close of the popup. The red dot then
-            // tells that the switch needs an answer.
-            Screen::Problem(..) | Screen::Asking(..) => TrayState::Attention,
-            Screen::Running(..) | Screen::Waiting(..) => TrayState::Busy,
+            // A question or a wait can come after a close of the popup. The red
+            // dot then tells that the switch needs Onar.
+            Screen::Problem(..) | Screen::Asking(..) | Screen::Waiting(..) => TrayState::Attention,
+            Screen::Running(..) => TrayState::Busy,
             Screen::List | Screen::Done(_) => TrayState::Normal,
         }
     }
@@ -337,11 +337,7 @@ impl PopupModel {
             Screen::List => match &self.accounts {
                 Accounts::Names(names) if names.is_empty() => Some(ui_text::no_accounts()),
                 Accounts::Names(_) => None,
-                // "Try again" needs a switch, and there is none.
-                Accounts::Unreadable(error) => {
-                    let end = SwitchEnd::Failed(RunError::Switch(SwitchError::Vault(*error)));
-                    Some(ui_text::problem(&end, "").with_only_close())
-                }
+                Accounts::Unreadable(error) => Some(ui_text::no_list(error)),
             },
         }
     }
@@ -411,7 +407,7 @@ impl PopupModel {
 mod tests {
     use super::*;
     use bladesurge_core::riot::launch::SignInResult;
-    use bladesurge_core::riot::switch::OutgoingSave;
+    use bladesurge_core::riot::switch::{OutgoingSave, SwitchError};
 
     fn list() -> PopupModel {
         let mut model = PopupModel::default();
@@ -582,7 +578,11 @@ mod tests {
         assert_eq!(model.message().expect("message").title, "No accounts");
         model.set_accounts(Accounts::Unreadable(VaultError::Damaged));
         let message = model.message().expect("message");
-        assert_eq!(message.title, "The vault cannot be opened");
+        assert_eq!(message.title, "The accounts cannot be read");
+        assert_eq!(
+            message.text,
+            "The vault file is damaged. No session changed."
+        );
         assert_eq!(message.actions.len(), 1);
         assert_eq!(message.actions[0].action, Action::Close);
     }

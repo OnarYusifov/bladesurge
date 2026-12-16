@@ -135,7 +135,6 @@ All decisions, with the date, the reason and the issue. **Default** means that C
 | The active account in the list (#12) | No mark. The app stores nothing about the active account. This replaces the dot of #11 | The PUUIDs are encrypted, so the app cannot compare without an unlock. A remembered account is wrong after a sign-in by hand. |
 | The game icons (#12) | The app reads them from the files of Riot on the PC | No artwork of Riot goes into the repo or the app. A release for other persons stays possible. |
 | A look at the popup by an agent (#12) | An agent can open the popup with synthetic accounts, only when no game is open | The agent finds errors of the look before the test of Onar. |
-| Sharing with friends and updates (#27) | Not decided. The issue holds the idea | The popup, the accounts and the dead session come first. |
 
 ## Defaults (2026-12-06)
 

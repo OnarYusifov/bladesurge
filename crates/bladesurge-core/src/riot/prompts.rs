@@ -47,6 +47,14 @@ pub trait SwitchPrompts {
 
     /// Ask a question. Give true for yes.
     fn ask(&self, question: Question) -> bool;
+
+    /// Tell if Onar cancelled. The core looks at this directly before the
+    /// unlock and directly before the close, because a cancel of the wait can
+    /// come after the last look at the game. A prompt that cannot get such a
+    /// late cancel keeps the default.
+    fn is_cancelled(&self) -> bool {
+        false
+    }
 }
 
 /// The phase of the LoL client could not be read.
