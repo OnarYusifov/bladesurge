@@ -8,6 +8,8 @@
 //! - The LoL client is in a phase that needs a question, or the phase cannot
 //!   be read: [`Question::MatchOpen`]. In the lobby the core does not ask.
 //! - The active account does not stay signed in: [`Question::SessionNotKept`].
+//! - Riot Client asks for a sign-in, and the session file holds a session
+//!   that Riot Client refused: [`Question::SessionDead`].
 
 use std::time::Duration;
 
@@ -22,6 +24,10 @@ pub enum Question {
     /// The active account does not stay signed in, so the switch does not
     /// save its session. Switch?
     SessionNotKept,
+    /// Riot Client asks for a sign-in, and the session file holds a session.
+    /// Riot Client refused that session. The switch does not save it, and the
+    /// vault keeps the old record of that account. Continue?
+    SessionDead,
 }
 
 /// The answer of the prompt during the wait for a game.

@@ -538,34 +538,341 @@ fn the_file_decides_when_riot_client_says_not_kept() {
     let outcome = run(&sim, &vault, NAME_B).expect("switch");
     assert!(sim.asked.borrow().is_empty());
     assert_eq!(outcome.outgoing, OutgoingSave::Saved);
-    // The file holds a session of a different account: not kept, ask.
+}
+
+#[test]
+fn a_not_kept_answer_with_a_session_of_another_account_stops_before_the_unlock() {
+    // Riot Client says "not kept", but the file holds a session that is not
+    // of the active account. The file decides: the switch must not go on.
+    for (file, expected) in [
+        (main_file(C, "x"), IdentityError::SessionOfOtherAccount),
+        (main_file_no_owner("x"), IdentityError::SessionOwnerUnknown),
+    ] {
+        let (sim, vault) = world_with(|sim| {
+            sim.state.set(SessionState {
+                kind: SessionKind::Authenticated,
+                persist_login: false,
+            });
+            sim.put(SaveRoot::RiotClientData, MAIN, file.as_bytes());
+        });
+        assert_refused(&sim, &vault, SwitchError::Identity(expected), 0);
+        assert!(sim.asked.borrow().is_empty(), "no question");
+        let text = SwitchError::Identity(expected).to_string();
+        assert!(text.ends_with("Nothing changed."), "{text}");
+    }
+}
+
+const PROMPTS: [SessionKind; 2] = [SessionKind::NeedsCredentials, SessionKind::NeedsMultifactor];
+
+fn state(kind: SessionKind) -> SessionState {
+    SessionState {
+        kind,
+        persist_login: true,
+    }
+}
+
+#[test]
+fn a_prompt_with_no_session_in_the_file_gives_no_active_account_and_no_wait() {
+    for kind in PROMPTS {
+        let (sim, vault) = world_with(|sim| {
+            sim.state.set(state(kind));
+            sim.put(SaveRoot::RiotClientData, MAIN, NO_SESSION.as_bytes());
+        });
+        let before = vault_bytes(&vault);
+        let outcome = run(&sim, &vault, NAME_B).expect("switch");
+        assert_eq!(outcome.outgoing, OutgoingSave::NoActiveAccount);
+        assert!(sim.asked.borrow().is_empty());
+        assert_eq!(sim.sleeps_total(), Duration::ZERO, "no wait");
+        assert_eq!(vault_bytes(&vault), before, "no vault write");
+        expect_live_of_b(&sim);
+    }
+}
+
+#[test]
+fn a_prompt_that_stays_with_a_session_in_the_file_asks_and_saves_nothing() {
+    for kind in PROMPTS {
+        let (sim, vault) = world_with(|sim| sim.state.set(state(kind)));
+        let before = vault_bytes(&vault);
+        let outcome = run(&sim, &vault, NAME_B).expect("switch");
+        assert_eq!(*sim.asked.borrow(), [Question::SessionDead], "{kind:?}");
+        assert_eq!(outcome.outgoing, OutgoingSave::DeadSession);
+        assert!(
+            sim.sleeps_total() >= sim.config.dead_session_stable,
+            "the prompt had to stay for the stable time"
+        );
+        assert!(!sim.has_event("vault-write"));
+        assert_eq!(vault_bytes(&vault), before, "the old record stays");
+        assert_eq!(vault_files(&vault, A), record(A, "old-a", false));
+        expect_live_of_b(&sim);
+    }
+}
+
+#[test]
+fn a_no_to_the_dead_session_question_changes_nothing() {
+    let (sim, vault) = world_with(|sim| {
+        sim.state.set(state(SessionKind::NeedsCredentials));
+        sim.dead_answer.set(false);
+    });
+    assert_refused(&sim, &vault, SwitchError::Declined, 0);
+    assert_eq!(*sim.asked.borrow(), [Question::SessionDead]);
+}
+
+#[test]
+fn a_prompt_that_goes_away_gives_the_account_as_usual() {
+    let (sim, vault) = world_with(|sim| {
+        *sim.state_script.borrow_mut() = [
+            state(SessionKind::NeedsCredentials),
+            state(SessionKind::NeedsCredentials),
+            state(SessionKind::Authenticated),
+        ]
+        .into();
+    });
+    let outcome = run(&sim, &vault, NAME_B).expect("switch");
+    assert!(sim.asked.borrow().is_empty(), "no question");
+    assert_eq!(outcome.outgoing, OutgoingSave::Saved);
+    assert_eq!(
+        text_of(&vault_files(&vault, A), &format!("riot-client-data/{MAIN}")),
+        main_file(A, "live-a")
+    );
+}
+
+#[test]
+fn another_state_with_a_session_in_the_file_uses_the_file() {
+    let (sim, vault) = world_with(|sim| sim.state.set(state(SessionKind::Other)));
+    let outcome = run(&sim, &vault, NAME_B).expect("switch");
+    assert_eq!(outcome.outgoing, OutgoingSave::Saved);
+    assert!(sim.asked.borrow().is_empty());
+}
+
+#[test]
+fn a_prompt_with_a_session_of_an_account_not_in_the_vault_still_asks_only_the_dead_question() {
+    let (sim, vault) = world_with(|sim| {
+        sim.state.set(state(SessionKind::NeedsCredentials));
+        sim.put(SaveRoot::RiotClientData, MAIN, main_file(C, "x").as_bytes());
+    });
+    let outcome = run(&sim, &vault, NAME_B).expect("switch");
+    assert_eq!(outcome.outgoing, OutgoingSave::DeadSession);
+    assert_eq!(*sim.asked.borrow(), [Question::SessionDead]);
+}
+
+// ------------------------------------------------- the last guard (step 7)
+
+#[test]
+fn a_session_that_appears_after_a_not_kept_state_is_saved_when_it_is_of_the_active_account() {
     let (sim, vault) = world_with(|sim| {
         sim.state.set(SessionState {
             kind: SessionKind::Authenticated,
             persist_login: false,
         });
-        sim.put(SaveRoot::RiotClientData, MAIN, main_file(C, "x").as_bytes());
+        sim.put(SaveRoot::RiotClientData, MAIN, NO_SESSION.as_bytes());
     });
+    *sim.on_quit.borrow_mut() = Some(Box::new(|sim| {
+        sim.put(
+            SaveRoot::RiotClientData,
+            MAIN,
+            main_file(A, "late").as_bytes(),
+        );
+    }));
     let outcome = run(&sim, &vault, NAME_B).expect("switch");
-    assert_eq!(*sim.asked.borrow(), [Question::SessionNotKept]);
-    assert_eq!(outcome.outgoing, OutgoingSave::NotKept);
+    assert_eq!(outcome.outgoing, OutgoingSave::Saved);
+    assert_eq!(
+        text_of(&vault_files(&vault, A), &format!("riot-client-data/{MAIN}")),
+        main_file(A, "late")
+    );
 }
 
 #[test]
-fn riot_client_that_is_not_signed_in_gives_no_active_account() {
-    for kind in [SessionKind::NeedsCredentials, SessionKind::NeedsMultifactor] {
+fn a_session_that_appears_after_a_not_kept_state_stops_when_it_is_not_of_the_active_account() {
+    for (file, expected) in [
+        (main_file(C, "x"), SwitchError::LiveSessionOfOtherAccount),
+        (
+            main_file_no_owner("x"),
+            SwitchError::LiveSessionOwnerUnknown,
+        ),
+    ] {
         let (sim, vault) = world_with(|sim| {
             sim.state.set(SessionState {
-                kind,
-                persist_login: true,
+                kind: SessionKind::Authenticated,
+                persist_login: false,
             });
+            sim.put(SaveRoot::RiotClientData, MAIN, NO_SESSION.as_bytes());
         });
+        *sim.on_quit.borrow_mut() = Some(Box::new(move |sim| {
+            sim.put(SaveRoot::RiotClientData, MAIN, file.as_bytes());
+        }));
         let before = vault_bytes(&vault);
-        let outcome = run(&sim, &vault, NAME_B).expect("switch");
-        assert_eq!(outcome.outgoing, OutgoingSave::NoActiveAccount);
-        assert_eq!(vault_bytes(&vault), before, "no vault write");
-        expect_live_of_b(&sim);
+        assert_eq!(run(&sim, &vault, NAME_B), Err(expected));
+        assert!(!sim.changed_a_file());
+        assert_eq!(vault_bytes(&vault), before);
     }
+}
+
+#[test]
+fn a_session_that_appears_with_no_active_account_and_no_consent_stops_before_any_write() {
+    let (sim, vault) = world_with(|sim| {
+        sim.state.set(state(SessionKind::NeedsCredentials));
+        sim.put(SaveRoot::RiotClientData, MAIN, NO_SESSION.as_bytes());
+    });
+    *sim.on_quit.borrow_mut() = Some(Box::new(|sim| {
+        sim.put(
+            SaveRoot::RiotClientData,
+            MAIN,
+            main_file(A, "late").as_bytes(),
+        );
+    }));
+    let before = vault_bytes(&vault);
+    let error = run(&sim, &vault, NAME_B).expect_err("stop");
+    assert_eq!(error, SwitchError::SessionFileChanged);
+    assert_eq!(
+        error.to_string(),
+        "The session file changed during the switch. Riot Client is closed. No file changed."
+    );
+    assert!(!sim.changed_a_file());
+    assert!(!sim.has_event("vault-write"));
+    assert!(!sim.has_event("start"));
+    assert_eq!(vault_bytes(&vault), before);
+    assert_eq!(live_main(&sim), main_file(A, "late"));
+}
+
+#[test]
+fn a_forced_stop_accepts_only_a_named_owner_for_the_save() {
+    let (sim, vault) = world();
+    sim.quit_stops_client.set(false);
+    *sim.on_quit.borrow_mut() = Some(Box::new(|sim| {
+        sim.put(
+            SaveRoot::RiotClientData,
+            MAIN,
+            main_file_no_owner("cut").as_bytes(),
+        );
+    }));
+    let before = vault_bytes(&vault);
+    assert_eq!(
+        run(&sim, &vault, NAME_B),
+        Err(SwitchError::LiveSessionOwnerUnknown)
+    );
+    assert!(!sim.stops.borrow().is_empty(), "the stop ran");
+    assert!(!sim.changed_a_file());
+    assert_eq!(vault_bytes(&vault), before, "the good record stays");
+}
+
+// ----------------------------------------------- the start, the games, S4
+
+#[test]
+fn a_start_that_cannot_be_found_stops_before_the_unlock() {
+    let (sim, vault) = world();
+    sim.check_error.set(Some(StartError { os_code: None }));
+    assert_refused(&sim, &vault, SwitchError::ClientNotFound, 0);
+    assert_eq!(
+        SwitchError::ClientNotFound.to_string(),
+        "The app cannot find Riot Client. Nothing changed."
+    );
+    assert!(sim.has_event("check-start"));
+}
+
+#[test]
+fn a_game_in_the_list_at_the_start_of_the_close_sends_no_quit_and_no_stop() {
+    let (sim, _vault) = world();
+    sim.add_process(902, "League of Legends.exe");
+    let deps = CloseDeps {
+        config: &sim.config,
+        lockfile: &*sim,
+        processes: &*sim,
+        api: &*sim,
+        stopper: &*sim,
+        clock: &*sim,
+    };
+    assert_eq!(close::close_clients(&deps), Err(CloseError::GameOpen));
+    assert_eq!(sim.quits.get(), 0);
+    assert!(sim.stops.borrow().is_empty());
+}
+
+#[test]
+fn a_game_that_opens_during_the_close_stops_the_forced_stop() {
+    let (sim, vault) = world();
+    sim.quit_stops_client.set(false);
+    *sim.on_quit.borrow_mut() = Some(Box::new(|sim| {
+        sim.add_process(902, "VALORANT-Win64-Shipping.exe");
+    }));
+    let files = sim.snapshot();
+    let error = run(&sim, &vault, NAME_B).expect_err("stop");
+    assert_eq!(error, SwitchError::GameOpenedDuringClose);
+    assert!(error.to_string().contains("partly closed"), "{error}");
+    assert!(error.to_string().contains("No file changed."), "{error}");
+    assert!(sim.stops.borrow().is_empty(), "no forced stop");
+    assert!(!sim.changed_a_file());
+    assert_eq!(sim.snapshot(), files);
+}
+
+/// The switch stopped with `IdentityChanged` after the gesture. The hook of
+/// the test changed the live state before, so the files are not compared.
+fn assert_changed_nothing(sim: &Sim, vault: &TestVault) {
+    let vault_before = vault_bytes(vault);
+    assert_eq!(run(sim, vault, NAME_B), Err(SwitchError::IdentityChanged));
+    assert_eq!(sim.quits.get(), 0, "no quit");
+    assert!(sim.stops.borrow().is_empty(), "no stop");
+    assert!(!sim.changed_a_file(), "no file change");
+    assert!(!sim.has_event("vault-write") && !sim.has_event("start"));
+    assert_eq!(vault_bytes(vault), vault_before);
+    assert_eq!(sim.key_calls.get(), 1, "one gesture");
+}
+
+#[test]
+fn an_account_that_changes_during_the_gesture_stops_the_switch() {
+    // A different account is active after the gesture.
+    let (sim, vault) = world();
+    *sim.after_unlock.borrow_mut() = Some(Box::new(|sim| {
+        *sim.puuid.borrow_mut() = B.to_owned();
+    }));
+    assert_refused(&sim, &vault, SwitchError::IdentityChanged, 1);
+    assert_eq!(
+        SwitchError::IdentityChanged.to_string(),
+        "The account in Riot Client changed. Try again. Nothing changed."
+    );
+}
+
+#[test]
+fn a_sign_out_during_the_gesture_stops_the_switch() {
+    let (sim, vault) = world();
+    *sim.after_unlock.borrow_mut() = Some(Box::new(|sim| {
+        sim.state.set(state(SessionKind::NeedsCredentials));
+        sim.put(SaveRoot::RiotClientData, MAIN, NO_SESSION.as_bytes());
+    }));
+    assert_changed_nothing(&sim, &vault);
+}
+
+#[test]
+fn a_change_of_the_keep_state_during_the_gesture_stops_the_switch() {
+    let (sim, vault) = world();
+    *sim.after_unlock.borrow_mut() = Some(Box::new(|sim| {
+        sim.state.set(SessionState {
+            kind: SessionKind::Authenticated,
+            persist_login: false,
+        });
+        sim.put(SaveRoot::RiotClientData, MAIN, NO_SESSION.as_bytes());
+    }));
+    assert_changed_nothing(&sim, &vault);
+}
+
+#[test]
+fn a_prompt_that_did_not_change_is_not_waited_for_a_second_time() {
+    let (sim, vault) = world_with(|sim| sim.state.set(state(SessionKind::NeedsCredentials)));
+    let at_unlock = Rc::new(std::cell::Cell::new(Duration::ZERO));
+    let at_quit = Rc::new(std::cell::Cell::new(Duration::MAX));
+    let (a, b) = (Rc::clone(&at_unlock), Rc::clone(&at_quit));
+    *sim.after_unlock.borrow_mut() = Some(Box::new(move |sim| a.set(sim.sleeps_total())));
+    *sim.on_quit.borrow_mut() = Some(Box::new(move |sim| b.set(sim.sleeps_total())));
+    run(&sim, &vault, NAME_B).expect("switch");
+    assert!(at_unlock.get() >= sim.config.dead_session_stable);
+    assert_eq!(at_quit.get(), at_unlock.get(), "no second wait");
+    assert_eq!(*sim.asked.borrow(), [Question::SessionDead], "asked once");
+}
+
+#[test]
+fn the_error_after_a_close_that_could_not_read_the_list_says_possibly_closed() {
+    let text = SwitchError::ProcessesDuringClose(super::process::ProcessError { os_code: None })
+        .to_string();
+    assert!(text.contains("Riot Client is possibly closed."), "{text}");
+    assert!(!text.contains("can be closed"));
 }
 
 #[test]
@@ -931,7 +1238,15 @@ fn a_game_never_reaches_the_stop_also_when_it_is_in_the_client_list() {
             stopper: &*sim,
             clock: &*sim,
         });
-        assert_eq!(result, Err(CloseError::StillRuns));
+        // A game in the list stops the close at once. With the game list
+        // cleared (only the guard of the names is left), the stop skips the
+        // names and the clients stay.
+        let expected = if clear_game_list {
+            CloseError::StillRuns
+        } else {
+            CloseError::GameOpen
+        };
+        assert_eq!(result, Err(expected));
         let stopped: Vec<u32> = sim.stops.borrow().iter().map(|(pid, _)| *pid).collect();
         assert!(
             !stopped.contains(&60) && !stopped.contains(&61),
@@ -1360,7 +1675,7 @@ fn a_process_list_that_fails_after_the_quit_does_not_say_nothing_changed() {
         SwitchError::ProcessesDuringClose(super::process::ProcessError { os_code: Some(5) })
     );
     let text = error.to_string();
-    assert!(text.contains("Riot Client can be closed."), "{text}");
+    assert!(text.contains("Riot Client is possibly closed."), "{text}");
     assert!(text.contains("No file changed."), "{text}");
     assert!(!text.contains("Nothing changed."), "{text}");
     assert_eq!(sim.quits.get(), 1, "the quit went out");
@@ -1389,6 +1704,12 @@ fn no_error_and_no_outcome_shows_a_secret() {
         SwitchError::Processes(super::process::ProcessError { os_code: Some(5) }),
         SwitchError::ProcessesDuringClose(super::process::ProcessError { os_code: Some(5) }),
         SwitchError::Identity(IdentityError::Unknown),
+        SwitchError::Identity(IdentityError::SessionOfOtherAccount),
+        SwitchError::Identity(IdentityError::SessionOwnerUnknown),
+        SwitchError::IdentityChanged,
+        SwitchError::ClientNotFound,
+        SwitchError::SessionFileChanged,
+        SwitchError::GameOpenedDuringClose,
         SwitchError::Identity(IdentityError::Files(FilesError::TooLarge)),
         SwitchError::ActiveNotInVault,
         SwitchError::Record(RecordError::OtherAccount),

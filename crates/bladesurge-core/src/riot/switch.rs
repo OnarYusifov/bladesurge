@@ -4,19 +4,23 @@
 //! selected account and starts a game. The order of the steps is part of the
 //! safety of the switch:
 //!
-//! 1. Find the selected account in the index of the vault. No unlock.
+//! 1. Find the selected account in the index of the vault. Make sure that
+//!    Riot Client can start. No unlock.
 //! 2. Read the processes. Wait while a game is open. Ask the question for the
 //!    LoL client, if its phase needs one. No unlock yet.
 //! 3. Read the identity of the active account. If its sign-in is not kept,
-//!    ask the question for this case.
-//! 4. One unlock. Examine the record of the selected account. Make sure that
-//!    the active account is in the vault.
+//!    or if Riot Client refused the session in the file, ask the question for
+//!    this case.
+//! 4. One unlock. Read the identity again: if it changed, stop. Examine the
+//!    record of the selected account. Make sure that the active account is in
+//!    the vault.
 //! 5. Read the processes and the phase again, because the gesture takes time.
 //!    A game that opened, or a phase that needs a question that nobody
 //!    answered, stops the switch.
 //! 6. Close Riot Client and the LoL client (see [`super::close`]).
 //! 7. Read the live files into memory. If they hold a session of the active
-//!    account, they replace its record in memory.
+//!    account, they replace its record in memory. A session in the file that
+//!    nobody saves and nobody agreed to leave stops the switch.
 //! 8. Write the vault. This is before the first change of a live file.
 //! 9. Remove the live files, write the files of the selected account. If a
 //!    write fails, put the kept files back (see [`super::restore`]).
@@ -36,7 +40,7 @@ use super::config::RiotConfig;
 use super::files::{
     self, FilesError, SaveRoot, SessionFileSource, SessionFileWriter, SessionOwner, record_path,
 };
-use super::identity::{self, IdentityDeps, IdentityError, Keeps};
+use super::identity::{self, Identity, IdentityDeps, IdentityError, Keeps};
 use super::launch::{self, ClientStarter, Game, SignInDeps, SignInResult, StartError};
 use super::lockfile::LockfileSource;
 use super::process::{self, Clock, ProcessError, ProcessSource};
@@ -110,6 +114,9 @@ pub enum OutgoingSave {
     /// The session file held no session after the close. The record in the
     /// vault is the old one.
     FileHadNoSession,
+    /// Riot Client refused the session in the file, and Onar agreed. The
+    /// switch did not save it. The vault record of the account stays.
+    DeadSession,
 }
 
 /// The result of a switch that ran to the end.
@@ -148,8 +155,19 @@ pub enum SwitchError {
     /// The process list cannot be read. Nothing is closed.
     Processes(ProcessError),
     /// The process list cannot be read during the close, after the quit call.
-    /// Riot Client can be closed. No file changed.
+    /// Riot Client is possibly closed. No file changed.
     ProcessesDuringClose(ProcessError),
+    /// A game opened during the close. The clients can be partly closed. No
+    /// file changed.
+    GameOpenedDuringClose,
+    /// The account in Riot Client changed during the gesture. Nothing is
+    /// closed.
+    IdentityChanged,
+    /// Riot Client cannot start. Nothing is closed.
+    ClientNotFound,
+    /// The session file holds a session that nobody saves, after the close.
+    /// No file changed.
+    SessionFileChanged,
     /// The identity of the active account cannot be read.
     Identity(IdentityError),
     /// The active account is not in the vault.
@@ -196,7 +214,17 @@ impl fmt::Display for SwitchError {
             }
             Self::Processes(_) => "The app cannot read the list of the processes. Nothing changed.",
             Self::ProcessesDuringClose(_) => {
-                "The app cannot read the list of the processes. Riot Client can be closed. No file changed."
+                "The app cannot read the list of the processes. Riot Client is possibly closed. No file changed."
+            }
+            Self::GameOpenedDuringClose => {
+                "A game opened during the close. The clients can be partly closed. Close the game. Then try again. No file changed."
+            }
+            Self::IdentityChanged => {
+                "The account in Riot Client changed. Try again. Nothing changed."
+            }
+            Self::ClientNotFound => "The app cannot find Riot Client. Nothing changed.",
+            Self::SessionFileChanged => {
+                "The session file changed during the switch. Riot Client is closed. No file changed."
             }
             Self::Identity(error) => {
                 error.fmt(f)?;
@@ -281,6 +309,9 @@ pub fn switch_account<K: KeySource, S: VaultStore>(
 
     // Step 1: the selected account, from the index. No unlock.
     let selected_id = find_account(vault, account)?;
+    deps.starter
+        .check()
+        .map_err(|_| SwitchError::ClientNotFound)?;
 
     // Step 2: the processes and the questions.
     let list = prompts::wait_for_game_close(deps.processes, deps.clock, config, deps.prompts)
@@ -295,26 +326,44 @@ pub fn switch_account<K: KeySource, S: VaultStore>(
     drop(list);
 
     // Step 3: the identity of the active account.
-    let active = identity::identify_active(&IdentityDeps {
+    let identity_deps = IdentityDeps {
         config,
         files: deps.files,
         lockfile: deps.lockfile,
         processes: deps.processes,
         api: deps.api,
         clock: deps.clock,
-    })
-    .map_err(SwitchError::Identity)?;
-    if active
-        .as_ref()
-        .is_some_and(|active| active.keeps == Keeps::No)
-        && !deps.prompts.ask(Question::SessionNotKept)
-    {
-        return Err(SwitchError::Declined);
+    };
+    let first = identity::identify_active(&identity_deps).map_err(SwitchError::Identity)?;
+    let mut dead_consent = false;
+    match &first {
+        Identity::Active(active) if active.keeps == Keeps::No => {
+            if !deps.prompts.ask(Question::SessionNotKept) {
+                return Err(SwitchError::Declined);
+            }
+        }
+        Identity::PromptWithSession => {
+            if !deps.prompts.ask(Question::SessionDead) {
+                return Err(SwitchError::Declined);
+            }
+            dead_consent = true;
+        }
+        Identity::Active(_) | Identity::NoAccount => {}
     }
 
     // Step 4: the unlock, and the checks that need it.
     deps.observer.step(SwitchStep::UnlockPrompt);
     let mut unlocked = vault.unlock().map_err(unlock_error)?;
+    // The gesture takes time. The account must be the same.
+    let again = identity::identify_again(&identity_deps).map_err(SwitchError::Identity)?;
+    if !first.same_as(&again) {
+        return Err(SwitchError::IdentityChanged);
+    }
+    drop(again);
+    let active = match first {
+        Identity::Active(active) => Some(active),
+        Identity::NoAccount | Identity::PromptWithSession => None,
+    };
     let selected = unlocked
         .session(&selected_id)
         .ok_or(SwitchError::UnknownAccount)?;
@@ -347,6 +396,9 @@ pub fn switch_account<K: KeySource, S: VaultStore>(
         clock: deps.clock,
     })
     .map_err(|error| match error {
+        CloseError::ProcessesBefore(error) => SwitchError::Processes(error),
+        CloseError::GameOpen => SwitchError::GameOpened,
+        CloseError::GameOpenLate => SwitchError::GameOpenedDuringClose,
         CloseError::Processes(error) => SwitchError::ProcessesDuringClose(error),
         CloseError::StillRuns => SwitchError::ClientStillRuns,
     })?;
@@ -354,47 +406,54 @@ pub fn switch_account<K: KeySource, S: VaultStore>(
     // Step 7: the live files. They are also the kept files of the rollback.
     let live =
         files::read_save_files(deps.files, deps.clock, config).map_err(SwitchError::Files)?;
-    let mut outgoing = OutgoingSave::NoActiveAccount;
     let mut modified = false;
-    if let (Some(active), Some(active_id)) = (&active, active_id) {
-        outgoing = match active.keeps {
-            Keeps::No => OutgoingSave::NotKept,
-            Keeps::Yes {
-                owner_may_be_unknown,
-            } => {
-                let main_path = record_path(SaveRoot::RiotClientData, &config.session_file_name);
-                let main = live
-                    .iter()
-                    .find(|file| file.path.eq_ignore_ascii_case(&main_path))
-                    .filter(|file| files::holds_session(&file.bytes));
-                match main {
-                    None => OutgoingSave::FileHadNoSession,
-                    Some(main) => {
-                        match files::session_owner(&main.bytes, &active.puuid) {
-                            SessionOwner::Same => {}
-                            SessionOwner::Unknown if owner_may_be_unknown => {}
-                            SessionOwner::Unknown => {
-                                return Err(SwitchError::LiveSessionOwnerUnknown);
-                            }
-                            SessionOwner::Different => {
-                                return Err(SwitchError::LiveSessionOfOtherAccount);
-                            }
+    let main_path = record_path(SaveRoot::RiotClientData, &config.session_file_name);
+    let main = live
+        .iter()
+        .find(|file| file.path.eq_ignore_ascii_case(&main_path))
+        .filter(|file| files::holds_session(&file.bytes));
+    let outgoing = match (&active, active_id) {
+        (Some(active), Some(active_id)) => match main {
+            None => match active.keeps {
+                Keeps::No => OutgoingSave::NotKept,
+                Keeps::Yes { .. } => OutgoingSave::FileHadNoSession,
+            },
+            Some(main) => {
+                // A file that a forced stop can have cut must name its owner.
+                let may_be_unknown = !closed.forced
+                    && matches!(
+                        active.keeps,
+                        Keeps::Yes {
+                            owner_may_be_unknown: true
                         }
-                        let session = Session {
-                            puuid: active.puuid.expose().to_owned(),
-                            files: clone_files(&live),
-                            saved_at: deps.clock.now_unix(),
-                        };
-                        unlocked
-                            .replace(&active_id, session)
-                            .map_err(SwitchError::VaultWrite)?;
-                        modified = true;
-                        OutgoingSave::Saved
+                    );
+                match files::session_owner(&main.bytes, &active.puuid) {
+                    SessionOwner::Same => {}
+                    SessionOwner::Unknown if may_be_unknown => {}
+                    SessionOwner::Unknown => return Err(SwitchError::LiveSessionOwnerUnknown),
+                    SessionOwner::Different => {
+                        return Err(SwitchError::LiveSessionOfOtherAccount);
                     }
                 }
+                let session = Session {
+                    puuid: active.puuid.expose().to_owned(),
+                    files: clone_files(&live),
+                    saved_at: deps.clock.now_unix(),
+                };
+                unlocked
+                    .replace(&active_id, session)
+                    .map_err(SwitchError::VaultWrite)?;
+                modified = true;
+                OutgoingSave::Saved
             }
-        };
-    }
+        },
+        _ => match (main, dead_consent) {
+            (None, _) => OutgoingSave::NoActiveAccount,
+            (Some(_), true) => OutgoingSave::DeadSession,
+            // A session that nobody saves and nobody agreed to leave.
+            (Some(_), false) => return Err(SwitchError::SessionFileChanged),
+        },
+    };
     drop(active);
 
     // Take the files of the selected record out of the unlocked vault. If the

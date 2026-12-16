@@ -10,6 +10,11 @@
 //!    [`is_protected`] names.
 //!
 //! If a client process still runs after that, the function gives an error.
+//!
+//! A game that runs stops the close. The function reads the process list
+//! before the quit call: with a game, it sends no quit and stops no process.
+//! It reads the list again before each round of the forced stop: with a game,
+//! it stops no more process, but the clients can be partly closed.
 
 use super::api::ApiConnector;
 use super::config::{DEFAULT_GAME_PROCESSES, RiotConfig, VANGUARD_PROCESSES};
@@ -50,7 +55,14 @@ pub trait ProcessStopper {
 /// The reasons why the close fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseError {
-    /// The process list cannot be read.
+    /// The process list cannot be read before the quit call. Nothing is
+    /// closed.
+    ProcessesBefore(ProcessError),
+    /// A game runs at the start of the close. Nothing is closed.
+    GameOpen,
+    /// A game opened after the quit call. The clients can be partly closed.
+    GameOpenLate,
+    /// The process list cannot be read after the quit call.
     Processes(ProcessError),
     /// A client process still runs after all rounds.
     StillRuns,
@@ -124,6 +136,12 @@ fn quit_client(deps: &CloseDeps<'_>) -> Option<()> {
 /// Close Riot Client and the LoL client. Read the module documentation.
 pub fn close_clients(deps: &CloseDeps<'_>) -> Result<CloseReport, CloseError> {
     let config = deps.config;
+    // A game stops the close before the quit call.
+    let list = deps.processes.list().map_err(CloseError::ProcessesBefore)?;
+    if !process::running_games(&list, config).is_empty() {
+        return Err(CloseError::GameOpen);
+    }
+    drop(list);
     // A failure of the quit call is not an error here. The wait and the forced
     // stop below make sure of the result.
     let _ = quit_client(deps);
@@ -138,6 +156,10 @@ pub fn close_clients(deps: &CloseDeps<'_>) -> Result<CloseReport, CloseError> {
     let mut forced = false;
     for _ in 0..config.stop_rounds {
         let list = deps.processes.list().map_err(CloseError::Processes)?;
+        // A game that opened now stops the forced stop.
+        if !process::running_games(&list, config).is_empty() {
+            return Err(CloseError::GameOpenLate);
+        }
         let targets: Vec<_> = process::running_clients(&list, config)
             .into_iter()
             .filter(|process| !is_protected(&process.name, config))

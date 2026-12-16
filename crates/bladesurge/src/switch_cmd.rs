@@ -24,7 +24,9 @@ use std::time::Duration;
 
 use bladesurge_core::riot::launch::{Game, SignInResult};
 use bladesurge_core::riot::prompts::{Question, SwitchPrompts, WaitControl};
-use bladesurge_core::riot::switch::{OutgoingSave, SwitchObserver, SwitchOutcome, SwitchStep};
+use bladesurge_core::riot::switch::{
+    OutgoingSave, SwitchError, SwitchObserver, SwitchOutcome, SwitchStep,
+};
 use windows::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
 use windows::core::BOOL;
 
@@ -48,7 +50,7 @@ pub fn step_text(step: SwitchStep) -> &'static str {
 }
 
 /// The note when the program starts to ignore Ctrl+C. It shows one time.
-const CTRL_NOTE: &str = "Ctrl+C does not work now. A stop between the file changes loses the old session. Ctrl+C works again after the restore.";
+const CTRL_NOTE: &str = "Ctrl+C does not work now. A stop now leaves the session files incomplete. The vault holds the saved sessions. Ctrl+C works again after the restore.";
 
 /// The text when Ctrl+C was ignored and the program accepts it again.
 const CTRL_PRESSED_NOTE: &str = "The app ignored Ctrl+C. Ctrl+C works again.";
@@ -58,6 +60,9 @@ pub fn question_text(question: Question) -> &'static str {
     match question {
         Question::MatchOpen => {
             "A champion select or a match can be open. Close it and switch? Type y to continue. Each other answer cancels."
+        }
+        Question::SessionDead => {
+            "Riot Client asks for a sign-in. The app does not save the session in its file. Continue? Type y to continue. Each other answer cancels."
         }
         Question::SessionNotKept => {
             "The active account does not stay signed in. The app cannot save its session. Switch anyway? Type y to continue. Each other answer cancels."
@@ -101,6 +106,9 @@ fn outgoing_line(outgoing: OutgoingSave) -> &'static str {
         OutgoingSave::NoActiveAccount => "No account was signed in. The app saved nothing.",
         OutgoingSave::Saved => "The old account is saved.",
         OutgoingSave::NotKept => "The old account is not saved. \"Stay signed in\" was off for it.",
+        OutgoingSave::DeadSession => {
+            "The session in the file is not saved. Riot Client refused it. The old record stays."
+        }
         OutgoingSave::FileHadNoSession => {
             "The old account is not saved. The session file had no session. The old record stays."
         }
@@ -115,6 +123,16 @@ pub fn outcome_lines(outcome: &SwitchOutcome) -> Vec<&'static str> {
     ];
     if outcome.forced_stop {
         lines.push("The app stopped a process by force.");
+    }
+    lines
+}
+
+/// The lines for an error. The error of an active account that is not in the
+/// vault gets the way to add it.
+pub fn error_lines(error: &RunError) -> Vec<String> {
+    let mut lines = vec![error.to_string()];
+    if matches!(error, RunError::Switch(SwitchError::ActiveNotInVault)) {
+        lines.push("Use --save-active \"<name>\".".to_owned());
     }
     lines
 }
@@ -313,7 +331,11 @@ pub fn switch(name: &str, game: Game) -> i32 {
                 println!("{line}");
             }
         }
-        Err(error) => println!("{error}"),
+        Err(error) => {
+            for line in error_lines(error) {
+                println!("{line}");
+            }
+        }
     }
     exit_code(&result)
 }
@@ -321,7 +343,6 @@ pub fn switch(name: &str, game: Game) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bladesurge_core::riot::switch::SwitchError;
     use std::io::Cursor;
 
     fn prompts(input: &str) -> ConsolePrompts<Cursor<Vec<u8>>, Vec<u8>> {
@@ -517,6 +538,39 @@ mod tests {
     }
 
     #[test]
+    fn an_active_account_that_is_not_in_the_vault_gets_the_way_to_add_it() {
+        let lines = error_lines(&RunError::Switch(SwitchError::ActiveNotInVault));
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], SwitchError::ActiveNotInVault.to_string());
+        assert_eq!(lines[1], "Use --save-active \"<name>\".");
+        // The core text stays neutral.
+        assert!(!lines[0].contains("--save-active"));
+        // Each other error has one line.
+        assert_eq!(
+            error_lines(&RunError::Switch(SwitchError::Cancelled)).len(),
+            1
+        );
+        assert_eq!(error_lines(&RunError::NoLocalAppData).len(), 1);
+    }
+
+    #[test]
+    fn the_ctrl_note_tells_that_the_session_files_stay_incomplete() {
+        assert!(CTRL_NOTE.contains("leaves the session files incomplete"));
+        assert!(CTRL_NOTE.contains("The vault holds the saved sessions."));
+        assert!(!CTRL_NOTE.contains("loses the old session"));
+    }
+
+    #[test]
+    fn the_dead_session_question_and_result_have_texts() {
+        assert!(question_text(Question::SessionDead).starts_with(
+            "Riot Client asks for a sign-in. The app does not save the session in its file. Continue?"
+        ));
+        assert!(prompts("y\n").ask(Question::SessionDead), "a y is yes");
+        assert!(!prompts("\n").ask(Question::SessionDead));
+        assert!(outgoing_line(OutgoingSave::DeadSession).contains("not saved"));
+    }
+
+    #[test]
     fn each_step_has_a_text() {
         assert!(step_text(SwitchStep::UnlockPrompt).contains("Windows Hello"));
         assert!(step_text(SwitchStep::ClosingClient).contains("closes Riot Client"));
@@ -534,6 +588,7 @@ mod tests {
             CTRL_PRESSED_NOTE.to_owned(),
             question_text(Question::MatchOpen).to_owned(),
             question_text(Question::SessionNotKept).to_owned(),
+            question_text(Question::SessionDead).to_owned(),
         ];
         for step in [
             SwitchStep::UnlockPrompt,
@@ -556,6 +611,7 @@ mod tests {
             OutgoingSave::NotKept,
             OutgoingSave::FileHadNoSession,
             OutgoingSave::NoActiveAccount,
+            OutgoingSave::DeadSession,
         ] {
             texts.push(outgoing_line(outgoing).to_owned());
         }

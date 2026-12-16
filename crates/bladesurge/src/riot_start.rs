@@ -64,6 +64,10 @@ impl RiotClientStarter {
 const NOT_STARTED: StartError = StartError { os_code: None };
 
 impl ClientStarter for RiotClientStarter {
+    fn check(&self) -> Result<(), StartError> {
+        self.program().map(|_| ()).map_err(|_| NOT_STARTED)
+    }
+
     fn start(&self, game: Game, args: &[String]) -> Result<(), StartError> {
         // The core gives the arguments. The game only selects them there.
         let _ = game;
@@ -355,6 +359,29 @@ mod tests {
             InstallsError::WrongClientName
         );
         assert_eq!(starter.start(Game::Valorant, &args), Err(NOT_STARTED));
+    }
+
+    #[test]
+    fn the_check_finds_the_program_and_starts_nothing() {
+        let dir = TempDir::new();
+        let program = copy_of_cmd(&dir, "bladesurge-test-check.exe");
+        let list = dir.0.join("list.json");
+        // No list: the check fails.
+        let starter = RiotClientStarter::new(list.clone(), "bladesurge-test-check.exe");
+        assert_eq!(starter.check(), Err(NOT_STARTED));
+        fs::write(
+            &list,
+            serde_json::json!({ "rc_live": program.to_string_lossy().replace('\\', "/") })
+                .to_string(),
+        )
+        .expect("write");
+        assert_eq!(starter.check(), Ok(()));
+        // A wrong name fails.
+        let starter = RiotClientStarter::new(list, "other-name.exe");
+        assert_eq!(starter.check(), Err(NOT_STARTED));
+        // The check started nothing: the program has not written its file.
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!program.parent().expect("parent").join("out.txt").exists());
     }
 
     #[test]
