@@ -62,7 +62,7 @@ pub fn question_text(question: Question) -> &'static str {
             "A champion select or a match can be open. Close it and switch? Type y to continue. Each other answer cancels."
         }
         Question::SessionDead => {
-            "Riot Client asks for a sign-in. The app does not save the session in its file. Continue? Type y to continue. Each other answer cancels."
+            "Riot Client asks for a sign-in. The app removes the session in its file and does not save it. If Riot Client is only slow, wait and try again. Continue? Type y to continue. Each other answer cancels."
         }
         Question::SessionNotKept => {
             "The active account does not stay signed in. The app cannot save its session. Switch anyway? Type y to continue. Each other answer cancels."
@@ -107,7 +107,7 @@ fn outgoing_line(outgoing: OutgoingSave) -> &'static str {
         OutgoingSave::Saved => "The old account is saved.",
         OutgoingSave::NotKept => "The old account is not saved. \"Stay signed in\" was off for it.",
         OutgoingSave::DeadSession => {
-            "The session in the file is not saved. Riot Client refused it. The old record stays."
+            "Riot Client did not accept the old session. The app removed it and did not save it. The vault did not change."
         }
         OutgoingSave::FileHadNoSession => {
             "The old account is not saved. The session file had no session. The old record stays."
@@ -562,12 +562,12 @@ mod tests {
 
     #[test]
     fn the_dead_session_question_and_result_have_texts() {
-        assert!(question_text(Question::SessionDead).starts_with(
-            "Riot Client asks for a sign-in. The app does not save the session in its file. Continue?"
-        ));
+        let question = question_text(Question::SessionDead);
+        assert!(question.contains("removes the session in its file and does not save it"));
+        assert!(question.contains("wait and try again"));
         assert!(prompts("y\n").ask(Question::SessionDead), "a y is yes");
         assert!(!prompts("\n").ask(Question::SessionDead));
-        assert!(outgoing_line(OutgoingSave::DeadSession).contains("not saved"));
+        assert!(outgoing_line(OutgoingSave::DeadSession).contains("did not save it"));
     }
 
     #[test]
