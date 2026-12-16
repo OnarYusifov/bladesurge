@@ -1,5 +1,7 @@
 //! The command line of the program.
 
+use bladesurge_core::riot::launch::Game;
+
 /// What the program does.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
@@ -11,11 +13,13 @@ pub enum Command {
     ListAccounts,
     /// Close Riot Client and save the active account under this name.
     SaveActive(String),
+    /// Switch to the saved account with this name and start the game.
+    Switch(String, Game),
 }
 
 /// The usage line. The release program has no console, so the output of a
 /// command shows only with `cargo run` (the debug program).
-pub const USAGE: &str = "Usage: bladesurge [--vault-selftest | --list-accounts | --save-active <name>] (a command prints only in the debug program)";
+pub const USAGE: &str = "Usage: bladesurge [--vault-selftest | --list-accounts | --save-active <name> | --switch <name> lol|val] (a command prints only in the debug program)";
 
 /// Read the arguments (without the name of the program).
 ///
@@ -34,11 +38,33 @@ where
             Some(name) if !name.starts_with('-') => Command::SaveActive(name),
             _ => return Err("--save-active".to_owned()),
         },
+        Some("--switch") => {
+            let name = match args.next() {
+                Some(name) if !name.starts_with('-') => name,
+                _ => return Err("--switch".to_owned()),
+            };
+            let game = match args.next() {
+                Some(game) => parse_game(&game).ok_or(game)?,
+                None => return Err("--switch".to_owned()),
+            };
+            Command::Switch(name, game)
+        }
         Some(other) => return Err(other.to_owned()),
     };
     match args.next() {
         None => Ok(command),
         Some(extra) => Err(extra),
+    }
+}
+
+/// Read the game of the command: `lol` or `val`. The case does not matter.
+fn parse_game(text: &str) -> Option<Game> {
+    if text.eq_ignore_ascii_case("lol") {
+        Some(Game::Lol)
+    } else if text.eq_ignore_ascii_case("val") {
+        Some(Game::Valorant)
+    } else {
+        None
     }
 }
 
@@ -120,5 +146,82 @@ mod tests {
             parse_strs(&["--vault-selftest", "--more"]),
             Err("--more".to_owned())
         );
+    }
+
+    #[test]
+    fn switch_takes_a_name_and_a_game() {
+        assert_eq!(
+            parse_strs(&["--switch", "Main#EUW", "lol"]),
+            Ok(Command::Switch("Main#EUW".to_owned(), Game::Lol))
+        );
+        assert_eq!(
+            parse_strs(&["--switch", "Alt#EUW", "val"]),
+            Ok(Command::Switch("Alt#EUW".to_owned(), Game::Valorant))
+        );
+    }
+
+    #[test]
+    fn the_case_of_the_game_does_not_matter() {
+        for (text, game) in [
+            ("LOL", Game::Lol),
+            ("Lol", Game::Lol),
+            ("VAL", Game::Valorant),
+            ("vAl", Game::Valorant),
+        ] {
+            assert_eq!(
+                parse_strs(&["--switch", "Main", text]),
+                Ok(Command::Switch("Main".to_owned(), game)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_name_keeps_its_case_and_its_spaces() {
+        assert_eq!(
+            parse_strs(&["--switch", "My Main#EUW", "lol"]),
+            Ok(Command::Switch("My Main#EUW".to_owned(), Game::Lol))
+        );
+    }
+
+    #[test]
+    fn switch_without_a_name_or_a_game_is_an_error() {
+        assert_eq!(parse_strs(&["--switch"]), Err("--switch".to_owned()));
+        assert_eq!(
+            parse_strs(&["--switch", "Main"]),
+            Err("--switch".to_owned())
+        );
+    }
+
+    #[test]
+    fn switch_with_a_wrong_game_is_an_error() {
+        for game in ["", "lo", "lols", "valorant", "league", "1"] {
+            assert_eq!(
+                parse_strs(&["--switch", "Main", game]),
+                Err(game.to_owned()),
+                "{game:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn switch_with_an_option_as_name_is_an_error() {
+        assert!(parse_strs(&["--switch", "--list-accounts", "lol"]).is_err());
+        assert!(parse_strs(&["--switch", "-x", "lol"]).is_err());
+        // The game in the place of the name leaves the game missing.
+        assert!(parse_strs(&["--switch", "lol"]).is_err());
+    }
+
+    #[test]
+    fn switch_with_an_extra_argument_is_an_error() {
+        assert_eq!(
+            parse_strs(&["--switch", "Main", "lol", "extra"]),
+            Err("extra".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_usage_names_the_switch_command() {
+        assert!(USAGE.contains("--switch <name> lol|val"));
     }
 }
