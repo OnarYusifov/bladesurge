@@ -136,6 +136,14 @@ All decisions, with the date, the reason and the issue. **Default** means that C
 | The game icons (#12) | The app reads them from the files of Riot on the PC | No artwork of Riot goes into the repo or the app. A release for other persons stays possible. |
 | A look at the popup by an agent (#12) | An agent can open the popup with synthetic accounts, only when no game is open | The agent finds errors of the look before the test of Onar. |
 
+## Onar decided (2026-12-16, the plan of #13)
+
+| Topic | Decision | Reason |
+|---|---|---|
+| The text field (#13) | The app has its own small text field, after the example of GPUI. No new package | GPUI has no text field. The package `gpui-component` needs a different GPUI. The text field of Zed has the GPL licence. |
+| The gesture for a rename (#13) | A rename and a remove need Windows Hello, the same as a save | The key of the vault also protects the list of the names against a change. |
+| The unlock of the vault (#13, #27) | Windows Hello is required, also for other persons. The app has no own password | A Windows PIN is sufficient for Windows Hello. An own password is weaker and needs more code. |
+
 ## Defaults (2026-12-06)
 
 | Topic | Default | Reason |
