@@ -157,7 +157,7 @@ pub enum SwitchError {
     /// The process list cannot be read during the close, after the quit call.
     /// Riot Client is possibly closed. No file changed.
     ProcessesDuringClose(ProcessError),
-    /// A game opened during the close. The clients can be partly closed. No
+    /// A game opened during the close. The clients are possibly partly closed. No
     /// file changed.
     GameOpenedDuringClose,
     /// The account in Riot Client changed during the gesture. Nothing is
@@ -217,7 +217,7 @@ impl fmt::Display for SwitchError {
                 "The app cannot read the list of the processes. Riot Client is possibly closed. No file changed."
             }
             Self::GameOpenedDuringClose => {
-                "A game opened during the close. The clients can be partly closed. Close the game. Then try again. No file changed."
+                "A game opened during the close. The clients are possibly partly closed. Close the game. Then try again. No file changed."
             }
             Self::IdentityChanged => {
                 "The account in Riot Client changed. Try again. Nothing changed."

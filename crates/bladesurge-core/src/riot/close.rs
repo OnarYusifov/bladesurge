@@ -14,7 +14,7 @@
 //! A game that runs stops the close. The function reads the process list
 //! before the quit call: with a game, it sends no quit and stops no process.
 //! It reads the list again before each round of the forced stop: with a game,
-//! it stops no more process, but the clients can be partly closed.
+//! it stops no more process, but the clients are possibly partly closed.
 
 use super::api::ApiConnector;
 use super::config::{DEFAULT_GAME_PROCESSES, RiotConfig, VANGUARD_PROCESSES};
@@ -60,7 +60,8 @@ pub enum CloseError {
     ProcessesBefore(ProcessError),
     /// A game runs at the start of the close. Nothing is closed.
     GameOpen,
-    /// A game opened after the quit call. The clients can be partly closed.
+    /// A game opened after the quit call. The clients are possibly partly
+    /// closed.
     GameOpenLate,
     /// The process list cannot be read after the quit call.
     Processes(ProcessError),
@@ -146,15 +147,15 @@ pub fn close_clients(deps: &CloseDeps<'_>) -> Result<CloseReport, CloseError> {
     // stop below make sure of the result.
     let _ = quit_client(deps);
 
-    match process::wait_for_exit(deps.processes, deps.clock, config)
-        .map_err(CloseError::Processes)?
-    {
-        WaitResult::Exited => return Ok(CloseReport { forced: false }),
-        WaitResult::StillRuns => {}
-    }
+    let result = process::wait_for_exit(deps.processes, deps.clock, config)
+        .map_err(CloseError::Processes)?;
+    let rounds = match result {
+        WaitResult::Exited => 0,
+        WaitResult::StillRuns => config.stop_rounds,
+    };
 
     let mut forced = false;
-    for _ in 0..config.stop_rounds {
+    for _ in 0..rounds {
         let list = deps.processes.list().map_err(CloseError::Processes)?;
         // A game that opened now stops the forced stop.
         if !process::running_games(&list, config).is_empty() {
@@ -175,7 +176,12 @@ pub fn close_clients(deps: &CloseDeps<'_>) -> Result<CloseReport, CloseError> {
         process::wait_for_exit_within(deps.processes, deps.clock, config, config.stop_wait)
             .map_err(CloseError::Processes)?;
     }
+    // The last look. A game that opened during the close stops the switch, also
+    // after a clean exit.
     let list = deps.processes.list().map_err(CloseError::Processes)?;
+    if !process::running_games(&list, config).is_empty() {
+        return Err(CloseError::GameOpenLate);
+    }
     if process::running_clients(&list, config).is_empty() {
         Ok(CloseReport { forced })
     } else {

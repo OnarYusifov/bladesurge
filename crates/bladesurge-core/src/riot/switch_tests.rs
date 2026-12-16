@@ -803,6 +803,22 @@ fn a_game_that_opens_during_the_close_stops_the_forced_stop() {
     assert_eq!(sim.snapshot(), files);
 }
 
+#[test]
+fn a_game_that_opens_before_a_clean_exit_stops_the_switch() {
+    let (sim, vault) = world();
+    *sim.on_quit.borrow_mut() = Some(Box::new(|sim| {
+        sim.add_process(902, "League of Legends.exe");
+    }));
+    let before = vault_bytes(&vault);
+    assert_eq!(
+        run(&sim, &vault, NAME_B),
+        Err(SwitchError::GameOpenedDuringClose)
+    );
+    assert!(sim.stops.borrow().is_empty(), "no forced stop");
+    assert!(!sim.changed_a_file());
+    assert_eq!(vault_bytes(&vault), before);
+}
+
 /// The switch stopped with `IdentityChanged` after the gesture. The hook of
 /// the test changed the live state before, so the files are not compared.
 fn assert_changed_nothing(sim: &Sim, vault: &TestVault) {
