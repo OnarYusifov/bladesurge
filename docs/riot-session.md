@@ -165,6 +165,9 @@ All process names, phase names and times are data (rule 10 of #1).
 - League of Legends: `RiotClientServices.exe --launch-product=league_of_legends --launch-patchline=live` [S2] [S4].
 - VALORANT: `RiotClientServices.exe --launch-product=valorant --launch-patchline=live`. Not proven. The settings file on the PC has the keys `league_of_legends.live` and `valorant.live`, which agrees with these names [PC] [S7].
 - Set the working folder to the folder of the program [S2].
+- The shortcuts of Riot on the PC use the same arguments for the two games [PC].
+- **Riot Client does not start the game by itself.** It opens the page of the game, and the player presses Play. Riot tells this for 2026 in its [FAQ](https://support.riotgames.com/en-us/riot/client/riot-client-faq). On 2026-12-16 the log of Riot Client 144 showed the flag `autoLaunch.disabled` with the value `true` [PC].
+- Bladesurge does not go around this step (#10).
 
 ## 10. The life of a session
 
