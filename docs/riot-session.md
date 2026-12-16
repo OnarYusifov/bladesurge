@@ -209,16 +209,18 @@ This is the sequence of the save command of #9. It has no question and no forced
 
 **Switch** (the order of #10, one unlock):
 
-1. Find the selected account in the index of the vault. This needs no unlock.
+1. Find the selected account in the index of the vault. This needs no unlock. Make sure that the program of Riot Client exists.
 2. Wait until no game runs. Ask the question of section 8. Read the identity of the active account (section 11).
 3. Ask for the unlock. Examine the record of the selected account. Make sure that the active account is in the vault. If not, stop. Nothing is closed at this time.
-4. Examine the processes and the phase again. Then close the clients (section 8).
-5. Read the live files. If they hold a session of the active account, replace its record. Write the vault.
+4. Examine the identity, the processes and the phase again. If one changed, stop. Then close the clients (section 8).
+5. Read the live files. If they hold a session of the active account, replace its record. Write the vault. If they hold a different session, stop. After a forced stop, the file must name its account.
 6. Restore the selected account. If a write fails, do the rollback and tell Onar.
 7. Erase the key and the session data. Start Riot Client for the game (section 9).
 8. Examine the result (section 10).
 
-The vault write comes before the first change of a live file. Thus the session of the active account is always in the vault or in the session file.
+**Riot Client shows the sign-in, and the session file holds a session.** Riot Client can show the sign-in for a short time while it restores a session. The app waits until the state is stable for 5 seconds. If the sign-in stays, the app asks Onar. After a "yes", it removes that session and does not save it. A "no" changes nothing.
+
+The vault write comes before the first change of a live file. Thus the session of the active account is always in the vault or in the session file. A session that Onar agreed to remove is the only exception.
 
 A file of a process that just stopped can stay locked for a moment. Try a file operation a small number of times before an error [S2].
 

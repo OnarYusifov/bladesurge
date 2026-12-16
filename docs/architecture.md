@@ -32,7 +32,7 @@ The app holds the real code behind these traits. Tests of the core use fakes. Th
 | `popup.rs` | The popup window, its place, and its open and close logic |
 | `log.rs` | The log lines to the standard error output |
 | `single_instance.rs` | The named mutex that allows only one instance |
-| `cli.rs` | The command line: no argument starts the app. `--vault-selftest`, `--save-active "<name>"` and `--list-accounts` are commands for Onar |
+| `cli.rs` | The command line: no argument starts the app. `--vault-selftest`, `--save-active "<name>"`, `--list-accounts` and `--switch "<name>" lol` or `val` are commands for Onar |
 | `hello.rs` | The Windows Hello key source. It is the real code behind the `KeySource` trait |
 | `vault_file.rs` | The vault file store. It is the real code behind the `VaultStore` trait |
 | `selftest.rs` | The vault self-test for Onar. It uses a temporary file, not the real vault |
@@ -40,6 +40,13 @@ The app holds the real code behind these traits. Tests of the core use fakes. Th
 | `riot_api.rs` | The local API of Riot Client with `ureq`. It is the real code behind the `ApiConnector` and `RiotClientApi` traits. It can send a request only to `127.0.0.1` |
 | `processes.rs` | The process list of Windows. It is the real code behind the `ProcessSource` trait. It only reads |
 | `save_cmd.rs` | The commands `--save-active` and `--list-accounts`. Only Onar runs `--save-active`, because it closes Riot Client |
+| `riot_writer.rs` | The write and the remove of the session files. It replaces a file in one step and refuses links. It is the real code behind the `SessionFileWriter` trait |
+| `stopper.rs` | The forced stop of one client process. It examines the name on the same handle. It is the real code behind the `ProcessStopper` trait |
+| `riot_installs.rs` | The install list of Riot: the program of Riot Client and the folders of League of Legends |
+| `lol_api.rs` | The phase of the LoL client from its local API. It is the real code behind the `LolClientApi` trait |
+| `riot_start.rs` | The start of Riot Client for a game. It is the real code behind the `ClientStarter` trait |
+| `switch_parts.rs` | The real parts of a switch in one function. It blocks, so it does not run on the UI thread. The popup of #12 uses it |
+| `switch_cmd.rs` | The command `--switch`: the questions, the steps and the result in the console. Only Onar runs it |
 
 ## The checks
 

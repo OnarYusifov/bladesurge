@@ -123,6 +123,8 @@ All decisions, with the date, the reason and the issue. **Default** means that C
 | The first real switch (#10) | A command runs it: `--switch "<name>" lol` or `val`. Only Onar runs it | The popup has no accounts before #12. The command closes Riot Client and changes the account. |
 | A dead session (#10) | The app tells Onar and stops. Riot Client stays at the sign-in | The full flow is #15. |
 | The active account is not in the vault (#10) | The switch stops. It does not add accounts | The app must not lose a session, and a new account needs a name. |
+| Riot Client does not accept the session in its file (#10) | The app waits 5 seconds, then it asks. After a "yes", it removes the session and does not save it. A record in the vault stays | Without the question, a session is lost when Riot Client is only slow. With a stop and no question, a dead session blocks each switch. |
+| The merge of the PR of #10 | Onar does the test with two real accounts. If it passes, Claude merges the PR | Onar gave this instruction for this PR. The rule that Onar merges all other PRs stays. |
 | "Stay signed in" is off (#10) | The app asks. If Onar continues, the switch does not save the active account | The session file holds nothing to save. |
 
 ## Defaults (2026-12-06)
