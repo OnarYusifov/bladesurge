@@ -20,10 +20,10 @@ use crate::config;
 /// The attribute of a symbolic link, a junction and each other reparse point.
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 /// The codes of the system for a file that another process uses.
-const ERROR_SHARING_VIOLATION: i32 = 32;
+pub(crate) const ERROR_SHARING_VIOLATION: i32 = 32;
 const ERROR_LOCK_VIOLATION: i32 = 33;
 
-fn plain(kind: FileErrorKind) -> FileError {
+pub(crate) fn plain(kind: FileErrorKind) -> FileError {
     FileError {
         kind,
         os_code: None,
@@ -31,7 +31,7 @@ fn plain(kind: FileErrorKind) -> FileError {
 }
 
 /// Make a file error from an I/O error. It keeps only the kind and the code.
-fn from_io(error: &io::Error) -> FileError {
+pub(crate) fn from_io(error: &io::Error) -> FileError {
     let os_code = error.raw_os_error();
     let kind = match os_code {
         Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION) => FileErrorKind::Locked,
@@ -41,14 +41,14 @@ fn from_io(error: &io::Error) -> FileError {
     FileError { kind, os_code }
 }
 
-fn is_reparse(metadata: &Metadata) -> bool {
+pub(crate) fn is_reparse(metadata: &Metadata) -> bool {
     metadata.file_type().is_symlink()
         || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
 /// The metadata of a path, without a look through a link. A link or another
 /// reparse point gives the kind `Other`.
-fn plain_metadata(path: &Path) -> Result<Metadata, FileError> {
+pub(crate) fn plain_metadata(path: &Path) -> Result<Metadata, FileError> {
     let metadata = fs::symlink_metadata(path).map_err(|error| from_io(&error))?;
     if is_reparse(&metadata) {
         return Err(plain(FileErrorKind::Other));
@@ -114,6 +114,11 @@ impl SessionFileSource for RiotFiles {
                     .file_name()
                     .into_string()
                     .map_err(|_| plain(FileErrorKind::Other))?;
+                // A leftover of the writer is not a session file. A save must
+                // never take it.
+                if crate::riot_writer::is_temp_name(&name) {
+                    continue;
+                }
                 let path = entry.path();
                 let metadata = plain_metadata(&path)?;
                 let relative = if prefix.is_empty() {
