@@ -9,7 +9,7 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, GetClassNameW, GetSystemMetrics, GetWindowRect, SM_CXSMICON,
+    EnumThreadWindows, GetClassNameW, GetClientRect, GetSystemMetrics, GetWindowRect, SM_CXSMICON,
     SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, SystemParametersInfoW,
 };
 use windows::core::{BOOL, PCWSTR, w};
@@ -127,21 +127,25 @@ fn popup_window() -> Option<HWND> {
     found
 }
 
-/// Give the popup a height in logical pixels. The top edge or the bottom edge
+/// Give the content of the popup a height in logical pixels. The top edge or the bottom edge
 /// stays in place. Call it on the thread of the window.
 pub fn set_popup_height(height: f32, keep_top: bool) {
     let Some(window) = popup_window() else {
         return;
     };
     let mut rect = RECT::default();
-    // SAFETY: `window` is a window of this thread, and `rect` is valid for
+    let mut content = RECT::default();
+    // SAFETY: `window` is a window of this thread, and both buffers are valid for
     // the calls. The size changes, and the order and the focus do not.
     unsafe {
-        if GetWindowRect(window, &mut rect).is_err() {
+        if GetWindowRect(window, &mut rect).is_err() || GetClientRect(window, &mut content).is_err()
+        {
             return;
         }
         let scale = GetDpiForWindow(window) as f32 / NORMAL_DPI;
-        let height = (height * scale).round() as i32;
+        // Windows adds an invisible frame at the bottom of the content.
+        let frame = (rect.bottom - rect.top) - (content.bottom - content.top);
+        let height = (height * scale).round() as i32 + frame;
         if height == rect.bottom - rect.top {
             return;
         }
