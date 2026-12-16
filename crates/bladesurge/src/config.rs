@@ -56,3 +56,28 @@ pub const API_PATH_USERINFO: &str = "/riot-client-auth/v1/userinfo";
 pub const API_PATH_AUTHORIZATION: &str = "/rso-auth/v1/authorization";
 /// The path of the clean close.
 pub const API_PATH_QUIT: &str = "/process-control/v1/process/quit";
+/// The name of the environment variable for the program data folder.
+pub const PROGRAM_DATA_VAR: &str = "PROGRAMDATA";
+/// The install list of Riot, below `%PROGRAMDATA%`.
+pub const INSTALLS_PATH: &str = r"Riot Games\RiotClientInstalls.json";
+/// The maximum size of the install list, in bytes.
+pub const INSTALLS_MAX_LEN: u64 = 256 * 1024;
+/// The name of the install folder of League of Legends. It is the last part
+/// of a key of `associated_client`. The comparison ignores the case.
+pub const LOL_INSTALL_FOLDER_NAME: &str = "League of Legends";
+/// The name of the lockfile in the install folder of League of Legends.
+pub const LOL_LOCKFILE_NAME: &str = "lockfile";
+/// The file name of Riot Client. The start refuses each other name.
+pub const CLIENT_EXE_NAME: &str = "RiotClientServices.exe";
+/// The path of the phase of the LoL client.
+pub const API_PATH_GAMEFLOW_PHASE: &str = "/lol-gameflow/v1/gameflow-phase";
+/// The maximum length of a phase name, in characters.
+pub const PHASE_MAX_LEN: usize = 64;
+/// A temporary file of the writer starts with this text.
+pub const TEMP_FILE_PREFIX: &str = "bladesurge-write-";
+/// A temporary file of the writer ends with this text.
+pub const TEMP_FILE_SUFFIX: &str = ".tmp";
+/// The maximum length of one part of a path that the writer makes.
+pub const PATH_PART_MAX_LEN: usize = 200;
+/// The time between two lines about the wait for a game.
+pub const WAIT_REPORT_INTERVAL: Duration = Duration::from_secs(15);

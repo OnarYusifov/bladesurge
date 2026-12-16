@@ -19,6 +19,7 @@ mod popup;
 mod processes;
 mod riot_api;
 mod riot_files;
+mod riot_writer;
 mod save_cmd;
 mod selftest;
 mod single_instance;
