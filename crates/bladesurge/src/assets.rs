@@ -17,13 +17,24 @@ use crate::config;
 pub const ICON_ALERT: &str = "icons/alert.svg";
 pub const ICON_CHECK: &str = "icons/check.svg";
 pub const ICON_CLOSE: &str = "icons/close.svg";
+pub const ICON_ELLIPSIS: &str = "icons/ellipsis.svg";
 pub const ICON_MARK: &str = "icons/mark.svg";
+pub const ICON_PENCIL: &str = "icons/pencil.svg";
+pub const ICON_PLUS: &str = "icons/plus.svg";
 pub const ICON_SPINNER: &str = "icons/spinner.svg";
+pub const ICON_TRASH: &str = "icons/trash.svg";
 
-const ICONS: [(&str, &[u8]); 5] = [
+const ICONS: [(&str, &[u8]); 9] = [
     (ICON_ALERT, include_bytes!("../assets/icons/alert.svg")),
     (ICON_CHECK, include_bytes!("../assets/icons/check.svg")),
     (ICON_CLOSE, include_bytes!("../assets/icons/close.svg")),
+    (
+        ICON_ELLIPSIS,
+        include_bytes!("../assets/icons/ellipsis.svg"),
+    ),
+    (ICON_PENCIL, include_bytes!("../assets/icons/pencil.svg")),
+    (ICON_PLUS, include_bytes!("../assets/icons/plus.svg")),
+    (ICON_TRASH, include_bytes!("../assets/icons/trash.svg")),
     (ICON_MARK, include_bytes!("../assets/icons/mark.svg")),
     (ICON_SPINNER, include_bytes!("../assets/icons/spinner.svg")),
 ];

@@ -35,12 +35,14 @@ mod stopper;
 mod switch_cmd;
 mod switch_parts;
 mod switch_task;
+mod text_field;
 mod theme;
 mod tray;
 mod tray_mark;
 mod ui_text;
 mod vault_file;
 mod windows_look;
+mod work;
 
 use std::path::Path;
 
@@ -62,6 +64,7 @@ const BACKEND: Backend = Backend {
     switch: |target, prompts, observer| {
         switch_parts::run_switch(&target.account, target.game, prompts, observer)
     },
+    work: work::run_work,
 };
 
 fn main() {

@@ -11,21 +11,29 @@ use bladesurge_core::riot::config::RiotConfig;
 use bladesurge_core::riot::launch::{Game, SignInResult};
 use bladesurge_core::riot::process::{ProcessSource, running_games};
 use bladesurge_core::riot::prompts::{Question, SwitchPrompts};
+use bladesurge_core::riot::save::{SaveError, SaveKind, SaveStep};
 use bladesurge_core::riot::switch::{
     OutgoingSave, SwitchError, SwitchObserver, SwitchOutcome, SwitchStep,
 };
 use bladesurge_core::vault::VaultError;
 
 use crate::popup::Backend;
-use crate::popup_model::{Accounts, Move, PopupModel, SwitchEnd, SwitchEvent, Target};
+use crate::popup_model::{
+    Accounts, MenuItem, Move, PopupModel, SwitchEnd, SwitchEvent, Target, WorkEnd,
+};
 use crate::processes::ToolhelpProcesses;
 use crate::switch_parts::RunError;
+use crate::work::{HiddenName, Work, WorkError, WorkResult, WorkStep};
 
 /// The time that the preview stays open.
 pub const PREVIEW_TIME: Duration = Duration::from_secs(6);
 
 /// The work of the preview: synthetic names, and a switch that does nothing.
-pub const BACKEND: Backend = Backend { accounts, switch };
+pub const BACKEND: Backend = Backend {
+    accounts,
+    switch,
+    work,
+};
 
 fn accounts() -> Accounts {
     Accounts::Names(
@@ -43,12 +51,86 @@ fn switch(
     Err(RunError::Switch(SwitchError::Cancelled))
 }
 
+fn work(_: &Work, _: &dyn Fn(WorkStep)) -> Result<WorkResult, WorkError> {
+    Err(WorkError::Busy)
+}
+
 /// Tell if the preview can open: no game runs, and the list of the processes
 /// can be read.
 pub fn can_open() -> bool {
     ToolhelpProcesses
         .list()
         .is_ok_and(|list| running_games(&list, &RiotConfig::default()).is_empty())
+}
+
+/// Make the state for a screen of the account list.
+fn list_model(screen: &str) -> Option<PopupModel> {
+    let mut model = PopupModel::default();
+    model.set_accounts(accounts());
+    let item = match screen {
+        "menu" | "menulast" | "menukeys" => None,
+        "remove" | "removing" | "notremoved" => Some(MenuItem::Remove),
+        "rename" | "renameused" | "renaming" => Some(MenuItem::Rename),
+        _ => {
+            model.open_form();
+            if screen != "add" {
+                model.set_name(if screen == "addused" {
+                    "Smurf#TR"
+                } else {
+                    "Flex#EUW"
+                });
+            }
+            let save = |error| {
+                SwitchEvent::WorkEnd(WorkEnd::Failed(WorkError::Save {
+                    error,
+                    close_began: true,
+                }))
+            };
+            let event = match screen {
+                "add" | "addname" | "addused" => return Some(model),
+                "saving" => SwitchEvent::WorkStep(WorkStep::Save(SaveStep::UnlockPrompt {
+                    prompt: 1,
+                    of: 2,
+                })),
+                "saved" => SwitchEvent::WorkEnd(WorkEnd::Finished(WorkResult::Saved(
+                    HiddenName("Flex#EUW".to_owned()),
+                    SaveKind::Added,
+                ))),
+                "notsignedin" => save(SaveError::NotSignedIn),
+                "lolopen" => save(SaveError::LolClientOpen),
+                "savecancelled" => save(SaveError::Cancelled),
+                _ => return None,
+            };
+            model.submit();
+            model.apply(event);
+            return Some(model);
+        }
+    };
+    model.open_menu(if screen == "menulast" { 2 } else { 1 });
+    if screen == "menukeys" {
+        model.move_focus(Move::Down);
+    }
+    if let Some(item) = item {
+        model.choose(item);
+    }
+    match screen {
+        "renameused" => model.set_name("Main#EUW"),
+        "renaming" => {
+            model.set_name("Second#TR");
+            model.submit();
+            model.apply(SwitchEvent::WorkStep(WorkStep::Unlock));
+        }
+        "removing" => {
+            model.submit();
+            model.apply(SwitchEvent::WorkStep(WorkStep::Unlock));
+        }
+        "notremoved" => {
+            model.submit();
+            model.apply(SwitchEvent::WorkEnd(WorkEnd::Crashed));
+        }
+        _ => {}
+    }
+    Some(model)
 }
 
 /// Make the state for a screen. `None` is an unknown name.
@@ -101,7 +183,7 @@ pub fn model(screen: &str) -> Option<PopupModel> {
         "hello" => failed(SwitchError::Vault(VaultError::HelloUnavailable)),
         "dead" => finished(SignInResult::DeadSession),
         "noanswer" => finished(SignInResult::NotKnown),
-        _ => return None,
+        _ => return list_model(screen),
     };
     model.start("Smurf#TR", Game::Valorant);
     if let Some(event) = event {
@@ -137,6 +219,23 @@ mod tests {
             "hello",
             "dead",
             "noanswer",
+            "add",
+            "addname",
+            "addused",
+            "saving",
+            "saved",
+            "notsignedin",
+            "lolopen",
+            "savecancelled",
+            "menu",
+            "menulast",
+            "menukeys",
+            "rename",
+            "renameused",
+            "renaming",
+            "remove",
+            "removing",
+            "notremoved",
         ] {
             assert!(model(screen).is_some(), "{screen}");
         }

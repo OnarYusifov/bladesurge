@@ -6,13 +6,17 @@
 
 use std::time::Duration;
 
+use bladesurge_core::accounts::is_valid_name;
+use bladesurge_core::riot::config::RiotConfig;
 use bladesurge_core::riot::launch::Game;
 use bladesurge_core::riot::prompts::Question;
+use bladesurge_core::riot::save::SaveKind;
 use bladesurge_core::riot::switch::{SwitchOutcome, SwitchStep};
 use bladesurge_core::vault::VaultError;
 
 use crate::switch_parts::RunError;
-use crate::ui_text::{self, Message};
+use crate::ui_text::{self, Button, Message};
+use crate::work::{Work, WorkError, WorkResult, WorkStep};
 
 /// The account and the game of a switch.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,7 +38,19 @@ pub enum SwitchEnd {
     Crashed,
 }
 
-/// A message from the switch to the popup.
+/// The end of a change of the account list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkEnd {
+    /// The change is in the vault.
+    Finished(WorkResult),
+    /// The change failed.
+    Failed(WorkError),
+    /// The thread of the change stopped with a panic.
+    Crashed,
+}
+
+/// A message from the switch, or from a change of the list, to the popup. The
+/// debug text goes into the log, so no variant shows a name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SwitchEvent {
     /// A step starts.
@@ -45,6 +61,10 @@ pub enum SwitchEvent {
     Ask(Question),
     /// The switch ended.
     End(SwitchEnd),
+    /// A step of a change of the list starts.
+    WorkStep(WorkStep),
+    /// The change of the list ended.
+    WorkEnd(WorkEnd),
 }
 
 /// What a button of a message does.
@@ -54,8 +74,14 @@ pub enum Action {
     Confirm,
     /// Cancel the question or the wait.
     Cancel,
-    /// Start the same switch again.
+    /// Start the same switch, or the same change of the list, again.
     TryAgain,
+    /// Open the form of a new account.
+    AddAccount,
+    /// Use the name of the text field.
+    UseName,
+    /// Remove the account of the question.
+    Remove,
     /// Go back to the list and close the popup.
     Close,
     /// Open the sign-in options of Windows.
@@ -79,7 +105,40 @@ pub enum Screen {
     Problem(Target, SwitchEnd),
     /// The switch had a good end.
     Done(Target),
+    /// The form of a new account, with the text of the field.
+    Adding(String),
+    /// The account of a row gets a new name.
+    Renaming { row: usize, name: String },
+    /// The app asks before it removes this account.
+    Removing(String),
+    /// A change of the list runs. `None` is the time before the first step.
+    Working(Work, Option<WorkStep>),
+    /// A change of the list has a problem.
+    WorkProblem(Work, WorkEnd),
+    /// The active account is saved under this name.
+    Saved(String, SaveKind),
 }
+
+/// What the header shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Header<'a> {
+    /// The mark and the name of the app.
+    App,
+    /// The account and the game of a switch.
+    Target(&'a Target),
+    /// A title.
+    Title(&'static str),
+}
+
+/// A command of the account menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuItem {
+    Rename,
+    Remove,
+}
+
+/// The commands of the account menu, from the top to the bottom.
+pub const MENU: [MenuItem; 2] = [MenuItem::Rename, MenuItem::Remove];
 
 /// The accounts, or the reason why the popup has none.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,9 +154,17 @@ pub enum Accounts {
 pub enum Focus {
     /// The button of a game, in a row of the list.
     Game(usize, Game),
+    /// The button of the account menu, in a row of the list.
+    Menu(usize),
+    /// A command of the account menu.
+    Item(MenuItem),
+    /// The text field.
+    Name,
+    /// The button "Add account" of the footer.
+    Add,
     /// The button "Quit" of the footer.
     Quit,
-    /// A button of a message. The number is the position.
+    /// A button of a message or of a form. The number is the position.
     Action(usize),
     /// The close button of the header.
     Close,
@@ -127,8 +194,11 @@ pub enum TrayState {
 pub struct PopupModel {
     accounts: Accounts,
     screen: Screen,
-    /// The thread of a switch runs. It can run a short time after a cancel.
+    /// The thread of a switch or of a change runs. It can run a short time
+    /// after a cancel.
     task_runs: bool,
+    /// The account menu of this row is open.
+    menu: Option<usize>,
     focus: Option<Focus>,
 }
 
@@ -138,6 +208,7 @@ impl Default for PopupModel {
             accounts: Accounts::Names(Vec::new()),
             screen: Screen::List,
             task_runs: false,
+            menu: None,
             focus: None,
         }
     }
@@ -156,20 +227,25 @@ impl PopupModel {
         self.focus
     }
 
-    /// Take the keyboard focus away.
+    /// Take the keyboard focus away. A text field keeps it.
     pub fn clear_focus(&mut self) {
-        self.focus = None;
+        self.focus = self.name().map(|_| Focus::Name);
     }
 
     /// Put the accounts of the vault into the list.
     pub fn set_accounts(&mut self, accounts: Accounts) {
         self.accounts = accounts;
+        self.menu = None;
         self.focus = None;
     }
 
     /// Tell if a click on a game button starts a switch now.
     pub fn can_start(&self) -> bool {
-        !self.task_runs && matches!(self.screen, Screen::List | Screen::Done(_))
+        !self.task_runs
+            && matches!(
+                self.screen,
+                Screen::List | Screen::Done(_) | Screen::Saved(..)
+            )
     }
 
     /// Start a switch. Give the target, or `None` when a switch runs.
@@ -186,6 +262,7 @@ impl PopupModel {
     fn run(&mut self, target: Target) -> Target {
         self.screen = Screen::Running(target.clone(), None);
         self.task_runs = true;
+        self.menu = None;
         self.focus = None;
         target
     }
@@ -202,7 +279,191 @@ impl PopupModel {
         Some(self.run(target))
     }
 
-    /// Use an event of the switch.
+    // --------------------------------------------------- the account list
+
+    /// The row with an open account menu.
+    pub fn menu(&self) -> Option<usize> {
+        self.menu
+    }
+
+    /// Open the account menu of a row.
+    pub fn open_menu(&mut self, row: usize) {
+        if self.can_start() && self.account_at(row).is_some() {
+            // The time that closes the popup after a result must not run.
+            self.screen = Screen::List;
+            self.menu = Some(row);
+            self.focus = None;
+        }
+    }
+
+    /// Close the account menu. Give true when one was open.
+    pub fn close_menu(&mut self) -> bool {
+        let row = self.menu.take();
+        if let Some(row) = row {
+            self.focus = self.focus.map(|_| Focus::Menu(row));
+        }
+        row.is_some()
+    }
+
+    fn account_at(&self, row: usize) -> Option<&String> {
+        match &self.accounts {
+            Accounts::Names(names) => names.get(row),
+            Accounts::Unreadable(_) => None,
+        }
+    }
+
+    /// Do a command of the account menu that is open.
+    pub fn choose(&mut self, item: MenuItem) {
+        let Some(row) = self.menu.take() else {
+            return;
+        };
+        let Some(name) = self.account_at(row).cloned() else {
+            return;
+        };
+        match item {
+            MenuItem::Rename => {
+                self.screen = Screen::Renaming { row, name };
+                self.focus = Some(Focus::Name);
+            }
+            MenuItem::Remove => {
+                self.screen = Screen::Removing(name);
+                self.focus = None;
+            }
+        }
+    }
+
+    /// Open the form of a new account.
+    pub fn open_form(&mut self) {
+        let can_leave = matches!(self.screen, Screen::Problem(..) | Screen::Renaming { .. });
+        if !self.task_runs && (self.can_start() || can_leave) {
+            self.screen = Screen::Adding(String::new());
+            self.menu = None;
+            self.focus = Some(Focus::Name);
+        }
+    }
+
+    /// The text of the text field, if the screen has one.
+    pub fn name(&self) -> Option<&str> {
+        match &self.screen {
+            Screen::Adding(name) | Screen::Renaming { name, .. } => Some(name),
+            _ => None,
+        }
+    }
+
+    /// The text field has a new text.
+    pub fn set_name(&mut self, text: &str) {
+        if let Screen::Adding(name) | Screen::Renaming { name, .. } = &mut self.screen {
+            text.clone_into(name);
+        }
+    }
+
+    /// Tell if another account has the name of the text field.
+    pub fn name_in_use(&self) -> bool {
+        let (Some(name), Accounts::Names(names)) = (self.name(), &self.accounts) else {
+            return false;
+        };
+        let own_row = match self.screen {
+            Screen::Renaming { row, .. } => Some(row),
+            _ => None,
+        };
+        names
+            .iter()
+            .enumerate()
+            .any(|(row, other)| other == name.trim() && own_row != Some(row))
+    }
+
+    /// Tell if the app can use the name of the text field.
+    pub fn can_use_name(&self) -> bool {
+        self.name()
+            .is_some_and(|name| is_valid_name(name.trim(), &RiotConfig::default()))
+            && !self.name_in_use()
+    }
+
+    /// Start the change of the form or of the question. `None` means that
+    /// there is nothing to do.
+    pub fn submit(&mut self) -> Option<Work> {
+        if self.task_runs {
+            return None;
+        }
+        let work = match &self.screen {
+            Screen::Adding(name) if self.can_use_name() => Work::Add(name.trim().to_owned()),
+            Screen::Renaming { row, name } if self.can_use_name() => {
+                let (from, to) = (self.account_at(*row)?.clone(), name.trim().to_owned());
+                if from == to {
+                    self.screen = Screen::List;
+                    self.focus = None;
+                    return None;
+                }
+                Work::Rename { from, to }
+            }
+            Screen::Removing(name) => Work::Remove(name.clone()),
+            _ => return None,
+        };
+        Some(self.run_work(work))
+    }
+
+    fn run_work(&mut self, work: Work) -> Work {
+        self.screen = Screen::Working(work.clone(), None);
+        self.task_runs = true;
+        self.focus = None;
+        work
+    }
+
+    /// Start the same change again after a problem.
+    pub fn try_work_again(&mut self) -> Option<Work> {
+        if self.task_runs {
+            return None;
+        }
+        let Screen::WorkProblem(work, _) = &self.screen else {
+            return None;
+        };
+        let work = work.clone();
+        Some(self.run_work(work))
+    }
+
+    fn end_work(&mut self, end: WorkEnd) {
+        self.focus = None;
+        let Screen::Working(work, _) = &self.screen else {
+            return;
+        };
+        self.screen = match end {
+            WorkEnd::Finished(WorkResult::Saved(name, kind)) => Screen::Saved(name.0, kind),
+            WorkEnd::Finished(WorkResult::Renamed | WorkResult::Removed) => Screen::List,
+            end => Screen::WorkProblem(work.clone(), end),
+        };
+    }
+
+    /// The account that a switch or a change works on now.
+    pub fn busy_account(&self) -> Option<&str> {
+        match &self.screen {
+            Screen::Running(target, _) => Some(&target.account),
+            Screen::Working(work, _) => Some(work.account()),
+            _ => None,
+        }
+    }
+
+    /// What the header shows.
+    pub fn header(&self) -> Header<'_> {
+        match &self.screen {
+            Screen::Waiting(target, _) | Screen::Asking(target, _) | Screen::Problem(target, _) => {
+                Header::Target(target)
+            }
+            Screen::Adding(_) | Screen::Working(Work::Add(_), _) => {
+                Header::Title(ui_text::ADD_ACCOUNT)
+            }
+            Screen::Removing(_) => Header::Title(ui_text::REMOVE_ACCOUNT),
+            Screen::WorkProblem(work, _) => Header::Title(match work {
+                Work::Add(_) => ui_text::ADD_ACCOUNT,
+                Work::Rename { .. } => ui_text::RENAME_ACCOUNT,
+                Work::Remove(_) => ui_text::REMOVE_ACCOUNT,
+            }),
+            _ => Header::App,
+        }
+    }
+
+    // ------------------------------------------------------------- events
+
+    /// Use an event of the switch or of a change of the list.
     pub fn apply(&mut self, event: SwitchEvent) {
         if !self.task_runs {
             return;
@@ -210,6 +471,17 @@ impl PopupModel {
         if let SwitchEvent::End(end) = event {
             self.task_runs = false;
             self.end(end);
+            return;
+        }
+        if let SwitchEvent::WorkEnd(end) = event {
+            self.task_runs = false;
+            self.end_work(end);
+            return;
+        }
+        if let SwitchEvent::WorkStep(step) = event {
+            if let Screen::Working(_, now) = &mut self.screen {
+                *now = Some(step);
+            }
             return;
         }
         // After a cancel, the screen is the list. A late event does not bring
@@ -222,7 +494,7 @@ impl PopupModel {
             SwitchEvent::Step(step) => Screen::Running(target, Some(step)),
             SwitchEvent::Wait(left) => Screen::Waiting(target, left),
             SwitchEvent::Ask(question) => Screen::Asking(target, question),
-            SwitchEvent::End(_) => return,
+            SwitchEvent::End(_) | SwitchEvent::WorkStep(_) | SwitchEvent::WorkEnd(_) => return,
         };
         // A new look at the time keeps the focus. A new screen does not.
         if !(was_waiting && matches!(self.screen, Screen::Waiting(..))) {
@@ -247,12 +519,12 @@ impl PopupModel {
     /// The account and the game of the screen.
     pub fn target(&self) -> Option<&Target> {
         match &self.screen {
-            Screen::List => None,
             Screen::Running(target, _)
             | Screen::Waiting(target, _)
             | Screen::Asking(target, _)
             | Screen::Problem(target, _)
             | Screen::Done(target) => Some(target),
+            _ => None,
         }
     }
 
@@ -266,8 +538,8 @@ impl PopupModel {
         true
     }
 
-    /// Cancel the question or the wait. Give true when one was open. The
-    /// caller then tells it to the switch.
+    /// Cancel the question, the wait or the form. Give true when the switch
+    /// waits for it. The caller then tells it to the switch.
     ///
     /// A question holds the switch, so a cancel always ends it. The switch
     /// looks at a cancel of the wait only one time in a second, and the game
@@ -281,6 +553,14 @@ impl PopupModel {
                 true
             }
             Screen::Waiting(..) => true,
+            Screen::Adding(_)
+            | Screen::Renaming { .. }
+            | Screen::Removing(_)
+            | Screen::WorkProblem(..) => {
+                self.screen = Screen::List;
+                self.focus = None;
+                false
+            }
             _ => false,
         }
     }
@@ -289,31 +569,33 @@ impl PopupModel {
     /// is true, and the caller tells it to the switch. A step continues.
     pub fn popup_closed(&mut self) -> bool {
         self.focus = None;
+        self.menu = None;
         match self.screen {
             Screen::Asking(..) | Screen::Waiting(..) => self.cancel(),
-            Screen::Problem(..) | Screen::Done(_) => {
+            Screen::List | Screen::Running(..) | Screen::Working(..) => false,
+            _ => {
                 self.screen = Screen::List;
                 false
             }
-            Screen::List | Screen::Running(..) => false,
         }
     }
 
     /// Tell if the popup stays open when it loses the focus.
     pub fn stays_open(&self) -> bool {
-        !matches!(self.screen, Screen::List)
+        !matches!(self.screen, Screen::List | Screen::Renaming { .. })
     }
 
     /// Tell if the menu of the tray icon has "Quit" on. It is off while the
     /// session files change. The `QuitGate` makes the last decision.
     pub fn can_quit(&self) -> bool {
-        !matches!(
-            self.screen,
-            Screen::Running(
-                _,
-                Some(SwitchStep::ClosingClient | SwitchStep::RestoringSession)
-            )
-        )
+        match self.screen {
+            Screen::Running(_, Some(step)) => !matches!(
+                step,
+                SwitchStep::ClosingClient | SwitchStep::RestoringSession
+            ),
+            Screen::Working(_, Some(step)) => !step.is_critical(),
+            _ => true,
+        }
     }
 
     /// The state of the tray icon.
@@ -321,9 +603,12 @@ impl PopupModel {
         match self.screen {
             // A question or a wait can come after a close of the popup. The red
             // dot then tells that the switch needs Onar.
-            Screen::Problem(..) | Screen::Asking(..) | Screen::Waiting(..) => TrayState::Attention,
-            Screen::Running(..) => TrayState::Busy,
-            Screen::List | Screen::Done(_) => TrayState::Normal,
+            Screen::Problem(..)
+            | Screen::Asking(..)
+            | Screen::Waiting(..)
+            | Screen::WorkProblem(..) => TrayState::Attention,
+            Screen::Running(..) | Screen::Working(..) => TrayState::Busy,
+            _ => TrayState::Normal,
         }
     }
 
@@ -333,7 +618,14 @@ impl PopupModel {
             Screen::Waiting(..) => Some(ui_text::game_open()),
             Screen::Asking(_, question) => Some(ui_text::question(*question)),
             Screen::Problem(target, end) => Some(ui_text::problem(end, &target.account)),
-            Screen::Running(..) | Screen::Done(_) => None,
+            Screen::Removing(name) => Some(ui_text::remove_question(name)),
+            Screen::WorkProblem(work, end) => Some(ui_text::work_problem(work, end)),
+            Screen::Running(..)
+            | Screen::Done(_)
+            | Screen::Adding(_)
+            | Screen::Renaming { .. }
+            | Screen::Working(..)
+            | Screen::Saved(..) => None,
             Screen::List => match &self.accounts {
                 Accounts::Names(names) if names.is_empty() => Some(ui_text::no_accounts()),
                 Accounts::Names(_) => None,
@@ -342,23 +634,45 @@ impl PopupModel {
         }
     }
 
+    /// The buttons of the message or of the form.
+    pub fn actions(&self) -> Vec<Button> {
+        match &self.screen {
+            Screen::Adding(_) => ui_text::FORM_ACTIONS.to_vec(),
+            Screen::Renaming { .. } => vec![ui_text::SAVE],
+            _ => self.message().map(|now| now.actions).unwrap_or_default(),
+        }
+    }
+
     // ------------------------------------------------------------ keyboard
 
     /// The controls of the screen, in the order of the Tab key.
     fn controls(&self) -> Vec<Focus> {
+        if self.menu.is_some() {
+            return MENU.map(Focus::Item).to_vec();
+        }
         let mut controls = Vec::new();
-        if let Some(message) = self.message() {
-            controls.extend((0..message.actions.len()).map(Focus::Action));
+        if self.name().is_some() {
+            controls.push(Focus::Name);
+        }
+        let actions = self.actions();
+        if !actions.is_empty() {
+            let is_on = |action| action != Action::UseName || self.can_use_name();
+            let all = actions.iter().enumerate();
+            controls.extend(
+                all.filter(|(_, button)| is_on(button.action))
+                    .map(|(index, _)| Focus::Action(index)),
+            );
         } else if self.can_start()
             && let Accounts::Names(names) = &self.accounts
         {
             for row in 0..names.len() {
                 controls.push(Focus::Game(row, Game::Lol));
                 controls.push(Focus::Game(row, Game::Valorant));
+                controls.push(Focus::Menu(row));
             }
             // The result of a switch takes the place of the footer.
             if matches!(self.screen, Screen::List) {
-                controls.push(Focus::Quit);
+                controls.extend([Focus::Add, Focus::Quit]);
             }
         }
         controls.push(Focus::Close);
@@ -382,21 +696,35 @@ impl PopupModel {
         self.focus = Some(match (controls[at], direction) {
             (_, Move::Next) => next,
             (_, Move::Previous) => previous,
+            (Focus::Game(row, Game::Lol), Move::Left) => Focus::Menu(row),
             (Focus::Game(row, _), Move::Left) => Focus::Game(row, Game::Lol),
             (Focus::Game(row, _), Move::Right) => Focus::Game(row, Game::Valorant),
-            (Focus::Game(row, game), Move::Down) => {
-                let below = Focus::Game(row + 1, game);
+            (Focus::Menu(row), Move::Left) => Focus::Menu(row),
+            (Focus::Menu(row), Move::Right) => Focus::Game(row, Game::Lol),
+            (now @ (Focus::Game(row, _) | Focus::Menu(row)), Move::Down) => {
+                let below = match now {
+                    Focus::Game(_, game) => Focus::Game(row + 1, game),
+                    _ => Focus::Menu(row + 1),
+                };
                 let after_the_rows = controls
                     .iter()
-                    .find(|control| !matches!(control, Focus::Game(..)));
+                    .find(|control| !matches!(control, Focus::Game(..) | Focus::Menu(_)));
                 if controls.contains(&below) {
                     below
                 } else {
                     *after_the_rows.unwrap_or(&below)
                 }
             }
-            (Focus::Game(0, _), Move::Up) => Focus::Close,
+            (Focus::Game(0, _) | Focus::Menu(0), Move::Up) => Focus::Close,
             (Focus::Game(row, game), Move::Up) => Focus::Game(row - 1, game),
+            (Focus::Menu(row), Move::Up) => Focus::Menu(row - 1),
+            // The two buttons of the footer are in one line.
+            (Focus::Add | Focus::Quit, Move::Up) => *controls
+                .iter()
+                .rev()
+                .find(|control| matches!(control, Focus::Game(..)))
+                .unwrap_or(&Focus::Close),
+            (Focus::Add | Focus::Quit, Move::Down) => Focus::Close,
             (_, Move::Down | Move::Right) => next,
             (_, Move::Up | Move::Left) => previous,
         });
@@ -406,7 +734,9 @@ impl PopupModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::work::HiddenName;
     use bladesurge_core::riot::launch::SignInResult;
+    use bladesurge_core::riot::save::{SaveError, SaveStep};
     use bladesurge_core::riot::switch::{OutgoingSave, SwitchError};
 
     fn list() -> PopupModel {
@@ -596,7 +926,10 @@ mod tests {
             (Move::Right, Focus::Game(0, Game::Valorant)),
             (Move::Down, Focus::Game(1, Game::Valorant)),
             (Move::Left, Focus::Game(1, Game::Lol)),
-            (Move::Down, Focus::Quit),
+            (Move::Left, Focus::Menu(1)),
+            (Move::Right, Focus::Game(1, Game::Lol)),
+            (Move::Down, Focus::Add),
+            (Move::Right, Focus::Quit),
             (Move::Up, Focus::Game(1, Game::Valorant)),
             (Move::Up, Focus::Game(0, Game::Valorant)),
             (Move::Up, Focus::Close),
@@ -637,5 +970,163 @@ mod tests {
         let mut model = running();
         model.move_focus(Move::Down);
         assert_eq!(model.focus(), Some(Focus::Close));
+    }
+
+    // ------------------------------------------------------- the account list
+
+    fn ended(end: WorkEnd) -> SwitchEvent {
+        SwitchEvent::WorkEnd(end)
+    }
+
+    fn save_failed(error: SaveError) -> SwitchEvent {
+        ended(WorkEnd::Failed(WorkError::Save {
+            error,
+            close_began: false,
+        }))
+    }
+
+    #[test]
+    fn an_account_goes_from_the_form_into_the_list() {
+        let mut model = list();
+        model.open_form();
+        assert_eq!(model.focus(), Some(Focus::Name));
+        assert!(model.stays_open());
+        assert!(!model.can_use_name(), "the name is empty");
+        assert_eq!(model.submit(), None);
+        model.set_name("  Alt#EUW ");
+        assert_eq!(model.submit(), Some(Work::Add("Alt#EUW".to_owned())));
+        assert_eq!(model.submit(), None, "one save at a time");
+        assert_eq!(model.tray_state(), TrayState::Busy);
+
+        model.apply(SwitchEvent::WorkStep(WorkStep::Save(
+            SaveStep::ClosingClient,
+        )));
+        assert!(!model.can_quit());
+        assert!(!model.popup_closed());
+        assert!(matches!(model.screen(), Screen::Working(..)));
+        model.apply(ended(WorkEnd::Finished(WorkResult::Saved(
+            HiddenName("Alt#EUW".to_owned()),
+            SaveKind::Added,
+        ))));
+        assert!(matches!(model.screen(), Screen::Saved(name, _) if name == "Alt#EUW"));
+        assert!(model.can_start() && model.can_quit());
+    }
+
+    #[test]
+    fn the_name_of_another_account_is_not_good() {
+        let mut model = list();
+        model.open_form();
+        model.set_name("Smurf#TR ");
+        assert!(model.name_in_use() && !model.can_use_name());
+        // The keys do not reach a button that is off.
+        model.move_focus(Move::Next);
+        assert_eq!(model.focus(), Some(Focus::Action(1)));
+    }
+
+    #[test]
+    fn a_rename_keeps_its_own_name_and_refuses_the_other() {
+        let mut model = list();
+        model.open_menu(0);
+        model.choose(MenuItem::Rename);
+        assert_eq!(model.name(), Some("Main#EUW"));
+        assert!(!model.stays_open(), "a click in another place ends it");
+        model.set_name("Smurf#TR");
+        assert!(model.name_in_use());
+        model.set_name("Main#EUW");
+        assert!(model.can_use_name());
+        assert_eq!(model.submit(), None, "the same name is no change");
+        assert_eq!(model.screen(), &Screen::List);
+
+        model.open_menu(0);
+        model.choose(MenuItem::Rename);
+        model.set_name("First");
+        let work = Work::Rename {
+            from: "Main#EUW".to_owned(),
+            to: "First".to_owned(),
+        };
+        assert_eq!(model.submit(), Some(work));
+        assert_eq!(model.busy_account(), Some("Main#EUW"));
+        model.apply(ended(WorkEnd::Finished(WorkResult::Renamed)));
+        assert_eq!(model.screen(), &Screen::List);
+    }
+
+    #[test]
+    fn a_remove_needs_one_answer() {
+        let mut model = list();
+        model.open_menu(1);
+        model.choose(MenuItem::Remove);
+        assert_eq!(model.actions()[0].action, Action::Remove);
+        assert!(!model.cancel(), "no switch waits for the answer");
+        assert_eq!(model.screen(), &Screen::List);
+
+        model.open_menu(1);
+        model.choose(MenuItem::Remove);
+        assert_eq!(model.submit(), Some(Work::Remove("Smurf#TR".to_owned())));
+    }
+
+    #[test]
+    fn a_failed_change_can_start_again_or_go_back() {
+        let mut model = list();
+        model.open_form();
+        model.set_name("Alt#EUW");
+        let work = model.submit();
+        model.apply(save_failed(SaveError::NotSignedIn));
+        assert_eq!(model.tray_state(), TrayState::Attention);
+        assert_eq!(model.header(), Header::Title("Add account"));
+        assert_eq!(model.try_again(), None, "this is not a switch");
+        assert_eq!(model.try_work_again(), work);
+        model.apply(save_failed(SaveError::LolClientOpen));
+        assert!(!model.cancel());
+        assert_eq!(model.screen(), &Screen::List);
+        assert_eq!(model.tray_state(), TrayState::Normal);
+    }
+
+    #[test]
+    fn the_menu_opens_only_at_rest_and_takes_the_keys() {
+        let mut model = running();
+        model.open_menu(0);
+        assert_eq!(model.menu(), None);
+
+        let mut model = list();
+        model.open_menu(9);
+        assert_eq!(model.menu(), None, "no such row");
+        model.open_menu(1);
+        for item in [MenuItem::Rename, MenuItem::Remove, MenuItem::Rename] {
+            model.move_focus(Move::Down);
+            assert_eq!(model.focus(), Some(Focus::Item(item)));
+        }
+        assert!(model.close_menu());
+        assert_eq!(model.focus(), Some(Focus::Menu(1)));
+        assert!(!model.close_menu());
+    }
+
+    #[test]
+    fn a_close_of_the_popup_drops_a_form() {
+        for open in [
+            |model: &mut PopupModel| model.open_form(),
+            |model: &mut PopupModel| {
+                model.open_menu(0);
+                model.choose(MenuItem::Rename);
+            },
+            |model: &mut PopupModel| {
+                model.open_menu(0);
+                model.choose(MenuItem::Remove);
+            },
+        ] {
+            let mut model = list();
+            open(&mut model);
+            assert_ne!(model.screen(), &Screen::List);
+            assert!(!model.popup_closed());
+            assert_eq!(model.screen(), &Screen::List);
+        }
+    }
+
+    #[test]
+    fn a_switch_that_needs_the_active_account_leads_to_the_form() {
+        let mut model = running();
+        model.apply(failed(SwitchError::ActiveNotInVault));
+        assert_eq!(model.actions()[0].action, Action::AddAccount);
+        model.open_form();
+        assert!(matches!(model.screen(), Screen::Adding(_)));
     }
 }

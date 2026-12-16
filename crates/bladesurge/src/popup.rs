@@ -18,7 +18,7 @@ use gpui::{
 use crate::assets::GameIcons;
 use crate::config::{PRESS_MARGIN, REOPEN_GUARD, SCREEN_MARGIN, SIGN_IN_SETTINGS_URL};
 use crate::log::log;
-use crate::popup_model::{Accounts, Action, Focus, PopupModel, Screen, SwitchEvent, Target};
+use crate::popup_model::{Accounts, Action, Focus, Move, PopupModel, Screen, SwitchEvent, Target};
 use crate::popup_view::PopupView;
 use crate::switch_parts::RunError;
 use crate::switch_task::{self, QuitGate, SwitchTask};
@@ -26,10 +26,14 @@ use crate::theme;
 use crate::tray::Tray;
 use crate::ui_text::Message;
 use crate::windows_look;
+use crate::work::{Work, WorkError, WorkResult, WorkStep};
 
 /// The function that runs a switch. It blocks.
 pub type RunSwitch =
     fn(&Target, &dyn SwitchPrompts, &dyn SwitchObserver) -> Result<SwitchOutcome, RunError>;
+
+/// The function that changes the account list. It blocks.
+pub type RunWork = fn(&Work, &dyn Fn(WorkStep)) -> Result<WorkResult, WorkError>;
 
 /// The work behind the popup. The preview has a synthetic one.
 #[derive(Clone, Copy)]
@@ -38,6 +42,8 @@ pub struct Backend {
     pub accounts: fn() -> Accounts,
     /// Run a switch.
     pub switch: RunSwitch,
+    /// Add, rename or remove an account.
+    pub work: RunWork,
 }
 
 /// The global state of the app: the tray icon, the popup and the switch.
@@ -115,12 +121,51 @@ pub fn activate(focus: Focus, cx: &mut App) {
                 run(target, cx);
             }
         }
+        Focus::Menu(row) => {
+            let model = &mut cx.global_mut::<AppState>().model;
+            let has_keys = model.focus() == Some(focus);
+            model.open_menu(row);
+            if has_keys {
+                model.move_focus(Move::Next);
+            }
+        }
+        Focus::Item(item) => cx.global_mut::<AppState>().model.choose(item),
+        Focus::Add => act(Action::AddAccount, cx),
+        // Enter in the text field is the same as its button.
+        Focus::Name => act(Action::UseName, cx),
         Focus::Action(index) => {
-            let message = cx.global::<AppState>().model.message();
-            if let Some(button) = message.and_then(|now| now.actions.get(index).copied()) {
+            let actions = cx.global::<AppState>().model.actions();
+            if let Some(button) = actions.get(index) {
                 act(button.action, cx);
             }
         }
+    }
+}
+
+/// Close the account menu, and nothing more.
+pub fn close_menu(cx: &mut App) {
+    cx.global_mut::<AppState>().model.close_menu();
+}
+
+/// The key Esc: it closes the account menu, or ends a rename. In all other
+/// cases it closes the popup.
+pub fn escape(cx: &mut App) {
+    let model = &mut cx.global_mut::<AppState>().model;
+    if model.close_menu() {
+        return;
+    }
+    if matches!(model.screen(), Screen::Renaming { .. }) {
+        act(Action::Cancel, cx);
+    } else {
+        close(cx);
+    }
+}
+
+/// Do the action of a button of a form that Onar clicked. A form that is gone
+/// has no button.
+pub fn press_form(index: usize, cx: &mut App) {
+    if cx.global::<AppState>().model.name().is_some() {
+        activate(Focus::Action(index), cx);
     }
 }
 
@@ -157,6 +202,17 @@ fn act(action: Action, cx: &mut App) {
         Action::TryAgain => {
             if let Some(target) = state.model.try_again() {
                 run(target, cx);
+            } else if let Some(work) = state.model.try_work_again() {
+                run_work(work, cx);
+            }
+        }
+        Action::AddAccount => {
+            state.model.open_form();
+            refresh_tray(cx);
+        }
+        Action::UseName | Action::Remove => {
+            if let Some(work) = state.model.submit() {
+                run_work(work, cx);
             }
         }
         Action::OpenSettings => {
@@ -178,11 +234,24 @@ pub fn pointer_used(cx: &mut App) {
 
 /// Start the thread of a switch and use its events.
 fn run(target: Target, cx: &mut App) {
-    let (sender, mut events) = mpsc::unbounded();
+    let (sender, events) = mpsc::unbounded();
     let state = cx.global_mut::<AppState>();
     let gate = Arc::clone(&state.gate);
     let switch = state.backend.switch;
     state.task = Some(switch_task::start(target, gate, sender, switch));
+    use_events(events, cx);
+}
+
+/// Start the thread of a change of the account list and use its events.
+fn run_work(work: Work, cx: &mut App) {
+    let (sender, events) = mpsc::unbounded();
+    let state = cx.global_mut::<AppState>();
+    let gate = Arc::clone(&state.gate);
+    switch_task::start_work(work, gate, sender, state.backend.work);
+    use_events(events, cx);
+}
+
+fn use_events(mut events: mpsc::UnboundedReceiver<SwitchEvent>, cx: &mut App) {
     refresh_tray(cx);
     cx.spawn(async move |cx: &mut AsyncApp| {
         while let Some(event) = events.next().await {
@@ -195,13 +264,21 @@ fn run(target: Target, cx: &mut App) {
 fn use_event(event: SwitchEvent, cx: &mut App) {
     // The log gets the kind of the event and no account name.
     log(&format!("switch: {event:?}"));
-    let is_end = matches!(event, SwitchEvent::End(_));
+    let is_work_end = matches!(event, SwitchEvent::WorkEnd(_));
+    let is_end = is_work_end || matches!(event, SwitchEvent::End(_));
     let state = cx.global_mut::<AppState>();
     state.model.apply(event);
     if is_end {
         state.task = None;
     }
-    let is_done = is_end && matches!(state.model.screen(), Screen::Done(_));
+    if is_work_end {
+        // Read the names again, also after an error: the vault tells what is
+        // true now.
+        let accounts = (state.backend.accounts)();
+        state.model.set_accounts(accounts);
+    }
+    let popup = state.popup.filter(|_| is_work_end);
+    let is_done = is_end && is_result(&state.model);
     if is_done {
         if state.popup.is_none() {
             // Nobody looks at the result, so the list comes back at once.
@@ -212,6 +289,16 @@ fn use_event(event: SwitchEvent, cx: &mut App) {
         }
     }
     refresh_tray(cx);
+    if let Some(popup) = popup {
+        // The Windows Hello dialog had the focus. Without the focus, a click in
+        // another place does not close the list.
+        let _ = popup.update(cx, |_, window, _| window.activate_window());
+    }
+}
+
+/// The screen shows a good result.
+fn is_result(model: &PopupModel) -> bool {
+    matches!(model.screen(), Screen::Done(_) | Screen::Saved(..))
 }
 
 /// Close the popup a short time after a good result.
@@ -220,7 +307,7 @@ fn close_later(result: u64, cx: &mut App) {
         cx.background_executor().timer(theme::DONE_CLOSE).await;
         cx.update(|cx| {
             let state = cx.global::<AppState>();
-            if state.results == result && matches!(state.model.screen(), Screen::Done(_)) {
+            if state.results == result && is_result(&state.model) {
                 close(cx);
             }
         });
