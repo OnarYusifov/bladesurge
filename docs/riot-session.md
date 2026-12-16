@@ -52,7 +52,7 @@ Bladesurge does not need to understand the full file. It copies the file as a wh
 
 **With a session.** After a sign-in with "Stay signed in" and a clean exit, the file had about 3,650 bytes. Below `psl.authorization.riot-client` it held these keys: `claims`, `id_token`, `is_dpop_bound`, `last_token_creation_time`, `max_duration_between_restores`, `original_token_creation_time`, `refresh_token`, `refresh_token_write_count`, `refresh_tokens_session_id` and `scopes`. The refresh token is on one line, in double quotes. The file held no `ssid` entry [PC].
 
-Not proven: the meaning of `is_dpop_bound`. If the token is bound to a key that is not in the saved files, a restore after a sign-in of a different account can fail. The test T1 passed, so a restore of the same account on the same PC works. The first switch of #10 tells the rest.
+Not proven: the meaning of `is_dpop_bound`. If the token is bound to a key that is not in the saved files, a restore after a sign-in of a different account can fail. The test T1 passed, so a restore of the same account on the same PC works. The switches of #10 also worked: account A was signed in with no password after account B signed in, two times.
 
 A rule for the code: a function that examines the session file gives only a yes or a no, and the two time values. It never gives a token to a log or to an error text.
 
@@ -163,7 +163,7 @@ All process names, phase names and times are data (rule 10 of #1).
 
 - The path of Riot Client: read `rc_live`, then `rc_default`, in `%PROGRAMDATA%\Riot Games\RiotClientInstalls.json`. Use the first path that exists [S1] [S2]. On the PC both keys give `C:/Riot Games/Riot Client/RiotClientServices.exe` [PC].
 - League of Legends: `RiotClientServices.exe --launch-product=league_of_legends --launch-patchline=live` [S2] [S4].
-- VALORANT: `RiotClientServices.exe --launch-product=valorant --launch-patchline=live`. Not proven. The settings file on the PC has the keys `league_of_legends.live` and `valorant.live`, which agrees with these names [PC] [S7].
+- VALORANT: `RiotClientServices.exe --launch-product=valorant --launch-patchline=live`. Proven on 2026-12-16: Riot Client opened the page of VALORANT. The settings file on the PC has the keys `league_of_legends.live` and `valorant.live`, which agrees with these names [PC] [S7].
 - Set the working folder to the folder of the program [S2].
 - The shortcuts of Riot on the PC use the same arguments for the two games [PC].
 - **Riot Client does not start the game by itself.** It opens the page of the game, and the player presses Play. Riot tells this for 2026 in its [FAQ](https://support.riotgames.com/en-us/riot/client/riot-client-faq). On 2026-12-16 the log of Riot Client 144 showed the flag `autoLaunch.disabled` with the value `true` [PC].
@@ -248,7 +248,7 @@ Put the copies of the tests in a folder outside the repo. They are sessions in p
 
 Result of T1 (Onar, 2026-12-06): pass. With the file moved out, Riot Client showed the sign-in screen. With the copy put back, the account was signed in with no password.
 
-**T2. A switch between two accounts.** Not done by hand. #10 examines these points: a saved copy of account A is still good after account B signed in, the copy of the LoL client, and the launch arguments for VALORANT.
+**T2. A switch between two accounts.** Not done by hand. Onar did it with the command of #10 on 2026-12-16: pass, with three switches (A, then B, then A). It examined these points: a saved copy of account A is still good after account B signed in, the copy of the LoL client, and the launch arguments for VALORANT.
 
 1. After T1, close Riot Client with "Exit". Move the session file to the test folder as `A.yaml` again. This is the new copy of A.
 2. Start Riot Client. Sign in to account B with "Stay signed in". Riot can ask for a code. Close Riot Client with "Exit".
