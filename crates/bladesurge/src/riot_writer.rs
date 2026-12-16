@@ -30,8 +30,12 @@ use std::os::windows::ffi::OsStrExt;
 use bladesurge_core::riot::files::{
     FileError, FileErrorKind, SaveRoot, SessionFileWriter, is_valid_relative,
 };
+use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Storage::FileSystem::{
     MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+};
+use windows::Win32::System::Threading::{
+    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::core::PCWSTR;
 
@@ -46,12 +50,60 @@ const DEVICE_NAMES: &[&str] = &[
     "LPT9",
 ];
 
+/// Read the process number from the name of a temporary file of this writer.
+/// The exact pattern is `bladesurge-write-<pid>-<number>.tmp`. The case does
+/// not matter. Each other name gives `None`.
+fn temp_pid(name: &str) -> Option<u32> {
+    let lower = name.to_ascii_lowercase();
+    let middle = lower
+        .strip_prefix(config::TEMP_FILE_PREFIX)?
+        .strip_suffix(config::TEMP_FILE_SUFFIX)?;
+    let (pid, number) = middle.split_once('-')?;
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    (digits(pid) && digits(number)).then(|| pid.parse().ok())?
+}
+
 /// Tell if a file name is a temporary file of this writer.
 pub fn is_temp_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.len() > config::TEMP_FILE_PREFIX.len() + config::TEMP_FILE_SUFFIX.len()
-        && lower.starts_with(config::TEMP_FILE_PREFIX)
-        && lower.ends_with(config::TEMP_FILE_SUFFIX)
+    temp_pid(name).is_some()
+}
+
+/// The code of the system for an identifier that no process has.
+const ERROR_INVALID_PARAMETER: i32 = 87;
+/// The exit code of a process that runs.
+const STILL_ACTIVE: u32 = 259;
+
+/// Tell if a process with this number runs. If the code cannot tell, it says
+/// yes, so a file of an unknown owner stays.
+fn pid_runs(pid: u32) -> bool {
+    // SAFETY: The call has only value arguments. It gives a new handle or an
+    // error.
+    let opened = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) };
+    let handle = match opened {
+        Ok(handle) => handle,
+        Err(error) => {
+            let code = error.code().0;
+            let code = if (code as u32) >> 16 == 0x8007 {
+                code & 0xFFFF
+            } else {
+                code
+            };
+            return code != ERROR_INVALID_PARAMETER;
+        }
+    };
+    let mut code = 0_u32;
+    // SAFETY: The handle is a valid process handle with the right to query.
+    // `code` is a valid value that lives longer than the call.
+    let result = unsafe { GetExitCodeProcess(handle, &mut code) };
+    // SAFETY: The handle comes from OpenProcess and nothing else closes it.
+    let _ = unsafe { CloseHandle(handle) };
+    result.is_err() || code == STILL_ACTIVE
+}
+
+/// Tell if a leftover can be removed: its process is the own process (the
+/// writes of one process run one after the other) or it does not run.
+fn leftover_is_free(pid: u32) -> bool {
+    pid == std::process::id() || !pid_runs(pid)
 }
 
 /// Tell if one part of a path is a name that Windows can use for a normal
@@ -118,6 +170,24 @@ impl RiotFileWriter {
         }
     }
 
+    /// Remove the leftovers of the writer in both roots and in their
+    /// sub-folders. It is a best effort: a failure stops nothing, and the
+    /// function makes no folder. It enters no link and no junction, and it
+    /// removes only a plain file with the exact name pattern. A file of a
+    /// process that still runs stays. Give the number of removed files.
+    pub fn clean_leftovers(&self) -> usize {
+        let mut removed = 0;
+        let mut seen = 0;
+        for root in [SaveRoot::RiotClientData, SaveRoot::LolData] {
+            let path = self.root_path(root);
+            if !matches!(plain_metadata(path), Ok(metadata) if metadata.is_dir()) {
+                continue;
+            }
+            clean_tree(path, 0, &mut seen, &mut removed);
+        }
+        removed
+    }
+
     /// Check the root. If `make` is true, make a root that does not exist.
     /// Give `false` for a root that does not exist and is not made.
     fn check_root(&self, root: SaveRoot, make: bool) -> Result<bool, FileError> {
@@ -175,15 +245,18 @@ impl RiotFileWriter {
     }
 }
 
-/// Remove the old temporary files of the writer in a folder.
+/// Remove the old temporary files of the writer in a folder, except the
+/// files of a process that still runs.
 fn remove_leftovers(folder: &Path) -> Result<(), FileError> {
     for entry in fs::read_dir(folder).map_err(|error| from_io(&error))? {
         let entry = entry.map_err(|error| from_io(&error))?;
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if !is_temp_name(&name) {
-            continue;
+        // The file of a process that still runs stays.
+        match temp_pid(&name) {
+            Some(pid) if leftover_is_free(pid) => {}
+            _ => continue,
         }
         let path = entry.path();
         // Remove only a plain file. A link of this name stays.
@@ -195,6 +268,37 @@ fn remove_leftovers(folder: &Path) -> Result<(), FileError> {
         }
     }
     Ok(())
+}
+
+/// Look into one folder and its sub-folders. The limits of the reader hold.
+fn clean_tree(folder: &Path, depth: usize, seen: &mut usize, removed: &mut usize) {
+    if depth > config::LIST_MAX_DEPTH {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        *seen += 1;
+        if *seen > config::LIST_MAX_ENTRIES {
+            return;
+        }
+        let path = entry.path();
+        // A link or a junction is not entered and not removed.
+        let Ok(metadata) = plain_metadata(&path) else {
+            continue;
+        };
+        if metadata.is_dir() {
+            clean_tree(&path, depth + 1, seen, removed);
+        } else if metadata.is_file()
+            && let Some(name) = entry.file_name().to_str()
+            && let Some(pid) = temp_pid(name)
+            && leftover_is_free(pid)
+            && fs::remove_file(&path).is_ok()
+        {
+            *removed += 1;
+        }
+    }
 }
 
 /// Make a name for a temporary file in a folder that is new in this run.
@@ -833,6 +937,106 @@ mod tests {
         assert!(!is_temp_name("bladesurge-write-12-3.dat"));
         assert!(!is_temp_name("x-bladesurge-write-12-3.tmp"));
         assert!(!is_temp_name("RiotGamesPrivateSettings.yaml"));
+    }
+
+    #[test]
+    fn only_the_exact_pattern_is_a_leftover() {
+        for name in [
+            "bladesurge-write-1-0.tmp",
+            "Bladesurge-Write-4242-17.TMP",
+            "bladesurge-write-99999999-1.tmp",
+        ] {
+            assert!(is_temp_name(name), "{name}");
+        }
+        for name in [
+            "bladesurge-write-.tmp",
+            "bladesurge-write-1.tmp",
+            "bladesurge-write-a-1.tmp",
+            "bladesurge-write-1-b.tmp",
+            "bladesurge-write-1-2-3.tmp",
+            "bladesurge-write-1-2.tmp.bak",
+            "bladesurge-write-notours.tmp",
+            "bladesurge-write-99999999999-1.tmp",
+            "RiotGamesPrivateSettings.yaml",
+        ] {
+            assert!(!is_temp_name(name), "{name}");
+        }
+    }
+
+    fn own(number: u32) -> String {
+        format!("bladesurge-write-{}-{number}.tmp", std::process::id())
+    }
+
+    #[test]
+    fn the_cleanup_removes_the_leftovers_in_both_roots_and_in_sub_folders() {
+        let dir = TempDir::new();
+        dir.put(&format!("client/{}", own(1)), b"old secret copy");
+        dir.put(&format!("client/a/b/{}", own(2)), b"old secret copy");
+        dir.put(&format!("lol/{}", own(3)), b"old secret copy");
+        dir.put("client/keep.txt", b"keep");
+        dir.put("client/bladesurge-write-notours.tmp", b"keep");
+        dir.put("lol/other.tmp", b"keep");
+        assert_eq!(writer(&dir).clean_leftovers(), 3);
+        assert_eq!(
+            dir.names("client"),
+            ["a", "bladesurge-write-notours.tmp", "keep.txt"]
+        );
+        assert_eq!(dir.names("client/a/b"), Vec::<String>::new());
+        assert_eq!(dir.names("lol"), ["other.tmp"]);
+    }
+
+    #[test]
+    fn the_cleanup_makes_no_folder_and_does_not_fail_for_a_missing_root() {
+        let dir = TempDir::new();
+        assert_eq!(writer(&dir).clean_leftovers(), 0);
+        assert!(!dir.path("client").exists());
+        assert!(!dir.path("lol").exists());
+    }
+
+    #[test]
+    fn the_cleanup_does_not_enter_a_junction_and_does_not_remove_a_junction() {
+        let dir = TempDir::new();
+        dir.put(&format!("outside/{}", own(1)), b"not ours to remove");
+        dir.put("client/keep.txt", b"1");
+        make_junction(&dir.path("client/link"), &dir.path("outside"));
+        // A junction as a root is not entered either.
+        make_junction(&dir.path("lol"), &dir.path("outside"));
+        assert_eq!(writer(&dir).clean_leftovers(), 0);
+        assert!(dir.path(&format!("outside/{}", own(1))).exists());
+        assert!(dir.path("client/link").exists());
+    }
+
+    #[test]
+    fn the_cleanup_keeps_the_file_of_a_process_that_still_runs() {
+        let dir = TempDir::new();
+        let root = std::env::var_os("SystemRoot").expect("SystemRoot");
+        let mut child = std::process::Command::new(
+            std::path::Path::new(&root)
+                .join("System32")
+                .join("ping.exe"),
+        )
+        .args(["-n", "60", "127.0.0.1"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+        let live = format!("bladesurge-write-{}-1.tmp", child.id());
+        dir.put(&format!("client/{live}"), b"1");
+        // A process number that no process has.
+        dir.put("client/bladesurge-write-4294967295-1.tmp", b"1");
+        dir.put(&format!("client/{}", own(5)), b"1");
+        let removed = writer(&dir).clean_leftovers();
+        assert_eq!(removed, 2);
+        assert_eq!(dir.names("client"), std::slice::from_ref(&live));
+        // The write of the same folder keeps it too.
+        writer(&dir).write(CLIENT, "a.txt", b"x").expect("write");
+        assert!(dir.path(&format!("client/{live}")).exists());
+        // After the end of the process the file can go.
+        child.kill().expect("kill");
+        child.wait().expect("wait");
+        assert_eq!(writer(&dir).clean_leftovers(), 1);
+        assert_eq!(dir.names("client"), ["a.txt"]);
     }
 
     #[test]
