@@ -8,4 +8,4 @@ A small tray app for Windows that switches the Riot account in Riot Client. Sele
 - The decisions: [`docs/decisions.md`](docs/decisions.md).
 - The words: [`docs/glossary.md`](docs/glossary.md).
 
-The app does not exist yet. The research comes first (milestone M0), then the switch core (M1), then the tray app (M2).
+The switch works as a command. The tray popup has no accounts yet. It comes in the milestone M2.
