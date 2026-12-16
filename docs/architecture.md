@@ -31,7 +31,16 @@ The app holds the real code behind these traits. Tests of the core use fakes. Th
 | `tray.rs` | The tray icon, the menu and the tray events |
 | `popup.rs` | The popup window, its place, and its open and close logic |
 | `log.rs` | The log lines to the standard error output |
-| `single_instance.rs` | The named mutex that allows only one instance |
+| `single_instance.rs` | The named mutexes: only one instance of the app, and only one switch or save at a time |
+| `popup_model.rs` | The state of the popup: the screens, the actions and the keyboard focus. It uses no GPUI, so the tests prove it |
+| `popup_view.rs` | The look of the popup. It draws the state |
+| `ui_text.rs` | All texts of the popup and of the tray icon |
+| `theme.rs` | The colours, the sizes and the times of `DESIGN.md` |
+| `assets.rs` | The fonts and the icons of the app, and the game icons from the files of Riot on the PC |
+| `switch_task.rs` | The thread of a switch, the events to the popup, the answers back, and the gate that stops a quit while the session files change |
+| `tray_mark.rs` | The drawing of the tray icon |
+| `windows_look.rs` | The colour of the taskbar, the animations, and the height of the popup window |
+| `preview.rs` | The popup with synthetic accounts, only in the debug program: `--popup-preview <screen>`. It does not open while a game runs |
 | `cli.rs` | The command line: no argument starts the app. `--vault-selftest`, `--save-active "<name>"`, `--list-accounts` and `--switch "<name>" lol` or `val` are commands for Onar |
 | `hello.rs` | The Windows Hello key source. It is the real code behind the `KeySource` trait |
 | `vault_file.rs` | The vault file store. It is the real code behind the `VaultStore` trait |
