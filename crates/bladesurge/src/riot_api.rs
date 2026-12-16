@@ -19,6 +19,7 @@ use bladesurge_core::riot::api::{
     ApiCall, ApiConnector, ApiError, ApiErrorKind, Puuid, RiotClientApi, SessionKind, SessionState,
 };
 use bladesurge_core::riot::lockfile::LockfilePassword;
+use bladesurge_core::riot::prompts::PhaseError;
 use serde::{Deserialize, Deserializer};
 use ureq::config::Config;
 use ureq::http::Uri;
@@ -39,6 +40,9 @@ pub enum ApiPath {
     Authorization,
     /// `POST`: the clean close.
     Quit,
+    /// `GET`: the phase of the LoL client (the lockfile of the LoL client
+    /// gives the port and the password).
+    GameflowPhase,
 }
 
 impl ApiPath {
@@ -48,6 +52,7 @@ impl ApiPath {
             Self::UserInfo => config::API_PATH_USERINFO,
             Self::Authorization => config::API_PATH_AUTHORIZATION,
             Self::Quit => config::API_PATH_QUIT,
+            Self::GameflowPhase => config::API_PATH_GAMEFLOW_PHASE,
         }
     }
 }
@@ -232,6 +237,40 @@ pub fn parse_puuid_field(body: &[u8], field: PuuidField) -> Result<Puuid, ApiErr
     Puuid::parse(&text.0).map_err(|_| ApiErrorKind::BadAnswer)
 }
 
+/// Read the phase from an answer of the LoL client. The body is a JSON string,
+/// for example `"ChampSelect"`. The function gives the text without quotes.
+/// A phase is a short word: only letters and digits are good.
+pub fn phase_from_answer(status: u16, body: &[u8]) -> Result<String, PhaseError> {
+    if status != 200 {
+        return Err(PhaseError);
+    }
+    let phase: String = serde_json::from_slice(body).map_err(|_| PhaseError)?;
+    let good = !phase.is_empty()
+        && phase.len() <= config::PHASE_MAX_LEN
+        && phase.bytes().all(|byte| byte.is_ascii_alphanumeric());
+    good.then_some(phase).ok_or(PhaseError)
+}
+
+/// `GET /lol-gameflow/v1/gameflow-phase` on the local API of the LoL client.
+/// The port and the password come from the lockfile of the LoL client. Each
+/// failure gives [`PhaseError`]. The call has the same settings as the calls
+/// to Riot Client (see [`agent_config`]).
+pub fn fetch_gameflow_phase(port: u16, password: &LockfilePassword) -> Result<String, PhaseError> {
+    if !password_is_url_safe(password.expose()) {
+        return Err(PhaseError);
+    }
+    let api = UreqApi {
+        agent: Agent::new_with_config(agent_config()),
+        port,
+        password: Zeroizing::new(password.expose().to_owned()),
+    };
+    // The call kind is only a label of the error. The error is not used.
+    let answer = api
+        .get(ApiCall::SessionState, ApiPath::GameflowPhase)
+        .map_err(|_| PhaseError)?;
+    phase_from_answer(answer.status, &answer.body)
+}
+
 /// The way to connect with `ureq`.
 pub struct UreqConnector;
 
@@ -397,6 +436,10 @@ mod tests {
             (
                 ApiPath::Quit,
                 "https://127.0.0.1:50000/process-control/v1/process/quit",
+            ),
+            (
+                ApiPath::GameflowPhase,
+                "https://127.0.0.1:50000/lol-gameflow/v1/gameflow-phase",
             ),
         ];
         for (path, expected) in cases {
@@ -670,5 +713,108 @@ mod tests {
             map_io(ApiCall::Quit, &refused).kind,
             ApiErrorKind::Unreachable
         );
+    }
+
+    #[test]
+    fn the_phase_is_read_from_a_json_string() {
+        for phase in [
+            "None",
+            "Lobby",
+            "ChampSelect",
+            "InProgress",
+            "WaitingForStats",
+        ] {
+            let body = format!("\"{phase}\"");
+            assert_eq!(
+                phase_from_answer(200, body.as_bytes()),
+                Ok(phase.to_owned())
+            );
+        }
+        assert_eq!(
+            phase_from_answer(200, b" \"Lobby\"\n"),
+            Ok("Lobby".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_bad_phase_answer_gives_an_error() {
+        let long = format!("\"{}\"", "a".repeat(config::PHASE_MAX_LEN + 1));
+        let bad: [&[u8]; 11] = [
+            b"",
+            b"Lobby",
+            b"null",
+            b"42",
+            b"[]",
+            b"{}",
+            br#"{"phase":"Lobby"}"#,
+            b"\"\"",
+            br#""Lobby; x""#,
+            br#""Lo\nbby""#,
+            long.as_bytes(),
+        ];
+        for body in bad {
+            assert_eq!(
+                phase_from_answer(200, body),
+                Err(PhaseError),
+                "{}",
+                String::from_utf8_lossy(body)
+            );
+        }
+        let longest = format!("\"{}\"", "a".repeat(config::PHASE_MAX_LEN));
+        assert!(phase_from_answer(200, longest.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn a_status_that_is_not_200_gives_an_error() {
+        for status in [201, 204, 301, 401, 403, 404, 500] {
+            assert_eq!(phase_from_answer(status, br#""Lobby""#), Err(PhaseError));
+        }
+    }
+
+    #[test]
+    fn the_phase_call_gives_an_error_for_a_refused_connection() {
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            listener.local_addr().expect("addr").port()
+        };
+        let parsed = bladesurge_core::riot::lockfile::parse_lockfile(&format!(
+            "LeagueClient:1:{port}:synthetic-password:https"
+        ))
+        .expect("lockfile");
+        assert_eq!(
+            fetch_gameflow_phase(port, &parsed.password),
+            Err(PhaseError)
+        );
+    }
+
+    #[test]
+    fn the_phase_call_gives_an_error_for_a_peer_that_does_not_speak_tls() {
+        // The listener answers with plain HTTP. The client wants TLS, so the
+        // call fails, and nothing of the answer comes out.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let thread = std::thread::spawn(move || {
+            use std::io::Write;
+            if let Some(Ok(mut stream)) = listener.incoming().next() {
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n\"Lobby\"");
+            }
+        });
+        let parsed = bladesurge_core::riot::lockfile::parse_lockfile(&format!(
+            "LeagueClient:1:{port}:synthetic-password:https"
+        ))
+        .expect("lockfile");
+        assert_eq!(
+            fetch_gameflow_phase(port, &parsed.password),
+            Err(PhaseError)
+        );
+        thread.join().expect("thread");
+    }
+
+    #[test]
+    fn the_phase_call_refuses_an_unsafe_password() {
+        let parsed =
+            bladesurge_core::riot::lockfile::parse_lockfile("LeagueClient:1:2:bad@password:https")
+                .expect("lockfile");
+        assert_eq!(fetch_gameflow_phase(2, &parsed.password), Err(PhaseError));
     }
 }
