@@ -91,7 +91,9 @@ pub fn wait_lines(left: Duration, first: bool) -> Vec<String> {
 /// The line for the result of the sign-in.
 fn sign_in_line(result: SignInResult) -> &'static str {
     match result {
-        SignInResult::SignedIn => "Riot Client is signed in to the account. Press Play to start the game.",
+        SignInResult::SignedIn => {
+            "Riot Client is signed in to the account. Press Play to start the game."
+        }
         SignInResult::OtherAccount => "Riot Client is signed in to a different account.",
         SignInResult::DeadSession => {
             "The saved session is dead. Sign in by hand with \"Stay signed in\". Then save the account again."
