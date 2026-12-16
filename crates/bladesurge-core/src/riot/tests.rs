@@ -5,6 +5,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
 use super::api::{ApiCall, ApiError, ApiErrorKind, Puuid, SessionKind, SessionState};
 use super::config::RiotConfig;
 use super::fakes::{
@@ -93,6 +96,14 @@ impl World {
 
     fn save(&self, vault: &TestVault, name: &str) -> Result<SaveOutcome, SaveError> {
         save_active(&self.deps(), vault, name)
+    }
+
+    fn put_main_file(&self, content: &str) {
+        self.files.put(
+            SaveRoot::RiotClientData,
+            "RiotGamesPrivateSettings.yaml",
+            content.as_bytes(),
+        );
     }
 
     fn add_process(&self, pid: u32, name: &str) {
@@ -331,14 +342,72 @@ fn a_client_that_is_not_signed_in_gets_no_quit() {
     }
 }
 
-#[test]
-fn stay_signed_in_off_gets_no_quit() {
+/// A session file with an `id_token` that names an account.
+fn main_file_of(puuid: &str) -> String {
+    let claims = URL_SAFE_NO_PAD.encode(format!(r#"{{"aud":"synthetic","sub":"{puuid}"}}"#));
+    format!("{MAIN_FILE}      id_token: \"synthetic.{claims}.synthetic\"\n")
+}
+
+/// A PC where Riot Client tells that it does not keep the sign-in.
+fn world_not_kept(main_file: &str) -> World {
     let world = World::new();
     world.script.state.set(SessionState {
         kind: SessionKind::Authenticated,
         persist_login: false,
     });
-    assert_refused_before_close(&world, &no_vault(), SaveError::StaySignedInOff);
+    world.put_main_file(main_file);
+    world
+}
+
+#[test]
+fn a_sign_in_that_is_not_kept_gets_no_quit() {
+    for content in [
+        "",
+        "rso-authenticator:\n  tdid:\n    value: \"synthetic-device\"\n",
+        "refresh_token: \"\"\n",
+    ] {
+        let world = world_not_kept(content);
+        assert_refused_before_close(&world, &no_vault(), SaveError::StaySignedInOff);
+    }
+}
+
+#[test]
+fn a_session_of_the_active_account_in_the_file_is_saved() {
+    // Riot Client tells `persistLogin: false`, but the file holds the session.
+    let world = world_not_kept(&main_file_of(PUUID));
+    let vault = no_vault();
+    let outcome = world.save(&vault, NAME).expect("save");
+    assert_eq!(outcome.kind, SaveKind::Added);
+    assert_eq!(world.quits(), 1);
+    assert_eq!(vault.read_index().expect("index").len(), 1);
+}
+
+#[test]
+fn an_old_session_of_another_account_gets_no_quit() {
+    let world = world_not_kept(&main_file_of(OTHER_PUUID));
+    assert_refused_before_close(&world, &no_vault(), SaveError::SessionOfOtherAccount);
+}
+
+#[test]
+fn a_session_with_no_account_gets_no_quit_when_it_is_not_kept() {
+    let world = world_not_kept(MAIN_FILE);
+    assert_refused_before_close(&world, &no_vault(), SaveError::SessionOwnerUnknown);
+}
+
+#[test]
+fn a_session_of_another_account_after_the_close_is_not_saved() {
+    // Also when Riot Client tells that it keeps the sign-in.
+    let world = World::new();
+    world.put_main_file(&main_file_of(OTHER_PUUID));
+    let vault = vault_with(OTHER_PUUID, "Other#EUW");
+    let before = vault_bytes(&vault);
+    assert_eq!(
+        world.save(&vault, NAME),
+        Err(SaveError::SessionOfOtherAccount)
+    );
+    assert_eq!(world.quits(), 1);
+    assert_eq!(key_calls(&vault), 0);
+    assert_eq!(vault_bytes(&vault), before);
 }
 
 #[test]

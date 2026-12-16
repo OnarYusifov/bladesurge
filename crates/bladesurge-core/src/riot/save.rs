@@ -8,14 +8,16 @@
 //!    any close.
 //! 3. Refuse while a game or a LoL client process runs.
 //! 4. Read the lockfile and make sure that Riot Client runs.
-//! 5. Examine the sign-in state, and read the PUUID.
+//! 5. Examine the sign-in state, and read the PUUID. If Riot Client tells that
+//!    it does not keep the sign-in, the session file decides: it must hold a
+//!    session of the same account.
 //! 6. Read the process list again. A game or a LoL client that started in the
 //!    meantime stops the save.
 //! 7. Close Riot Client with the clean close, and wait for the exit. If the
 //!    close call gets no answer (a closed connection or a timeout), the save
 //!    waits as usual. It continues only if no client process runs and the
 //!    lockfile is gone.
-//! 8. Read the session files.
+//! 8. Read the session files. A session of a different account stops the save.
 //! 9. Unlock the vault. This step is the last one before the write, so the
 //!    gesture of Windows Hello comes only when the save can succeed.
 //! 10. Add or replace the record, and write the vault.
@@ -26,9 +28,9 @@
 
 use std::fmt;
 
-use super::api::{ApiCall, ApiConnector, ApiError, ApiErrorKind, SessionKind};
+use super::api::{ApiCall, ApiConnector, ApiError, ApiErrorKind, Puuid, SessionKind};
 use super::config::RiotConfig;
-use super::files::{self, FilesError, SessionFileSource};
+use super::files::{self, FilesError, SessionFileSource, SessionOwner};
 use super::lockfile::{self, LockfileError, LockfileSource};
 use super::process::{self, Clock, ProcessError, ProcessSource, WaitResult};
 use crate::vault::{KeySource, Session, Vault, VaultError, VaultStore};
@@ -139,6 +141,11 @@ pub enum SaveError {
     Files(FilesError),
     /// The session file holds no session.
     NoSessionInFile,
+    /// The session in the file is of a different account than the active one.
+    SessionOfOtherAccount,
+    /// Riot Client tells that the sign-in is not kept, and the session file
+    /// does not tell whose session it holds.
+    SessionOwnerUnknown,
     /// Another account has this name.
     NameInUse,
     /// The app asked Riot Client to close and got no answer. The close is not
@@ -176,6 +183,12 @@ impl fmt::Display for SaveError {
             Self::Files(FilesError::Source(_)) => "The app cannot read a session file.",
             Self::NoSessionInFile => {
                 "Riot Client did not save a session. Sign in with \"Stay signed in\". Then save the account again."
+            }
+            Self::SessionOfOtherAccount => {
+                "The session file holds a different account. Nothing is saved. Sign in with \"Stay signed in\". Then save the account again."
+            }
+            Self::SessionOwnerUnknown => {
+                "The app cannot find the account of the session file. Nothing is saved."
             }
             Self::NameInUse => "Another account has this name. Use a different name.",
             Self::QuitNotConfirmed => {
@@ -242,6 +255,19 @@ fn validate_name(name: &str, config: &RiotConfig) -> Result<(), SaveError> {
     }
 }
 
+/// Make sure that a session in the session file is of the active account.
+///
+/// `persist_login` is the answer of Riot Client. If it is true, a file that
+/// does not name its account is good (the older form with the `ssid` cookie).
+fn check_owner(bytes: &[u8], puuid: &Puuid, persist_login: bool) -> Result<(), SaveError> {
+    match files::session_owner(bytes, puuid) {
+        SessionOwner::Same => Ok(()),
+        SessionOwner::Different => Err(SaveError::SessionOfOtherAccount),
+        SessionOwner::Unknown if persist_login => Ok(()),
+        SessionOwner::Unknown => Err(SaveError::SessionOwnerUnknown),
+    }
+}
+
 /// Save the active Riot account into the vault.
 ///
 /// Read the module documentation for the order of the steps. The function
@@ -291,10 +317,17 @@ pub fn save_active<K: KeySource, S: VaultStore>(
     if state.kind != SessionKind::Authenticated {
         return Err(SaveError::NotSignedIn);
     }
-    if !state.persist_login {
-        return Err(SaveError::StaySignedInOff);
-    }
     let puuid = api.active_puuid().map_err(SaveError::Api)?;
+    // Riot Client can tell that it does not keep a sign-in that is in the
+    // session file. The file then decides, before the close.
+    if !state.persist_login {
+        let main =
+            files::read_main_file(deps.files, deps.clock, config).map_err(SaveError::Files)?;
+        match main {
+            Some(bytes) if files::holds_session(&bytes) => check_owner(&bytes, &puuid, false)?,
+            _ => return Err(SaveError::StaySignedInOff),
+        }
+    }
 
     // Look again. A game can start while the app asks the client. The match
     // can be in progress only some seconds later, but the close is not safe.
@@ -336,7 +369,9 @@ pub fn save_active<K: KeySource, S: VaultStore>(
     deps.observer.step(SaveStep::ReadingFiles);
     let main = files::read_main_file(deps.files, deps.clock, config).map_err(SaveError::Files)?;
     match main {
-        Some(bytes) if files::holds_session(&bytes) => {}
+        Some(bytes) if files::holds_session(&bytes) => {
+            check_owner(&bytes, &puuid, state.persist_login)?;
+        }
         _ => return Err(SaveError::NoSessionInFile),
     }
     let session_files =

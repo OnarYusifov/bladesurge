@@ -104,6 +104,15 @@ All decisions, with the date, the reason and the issue. **Default** means that C
 | A game is open at a save (#9) | The save stops with an error. It has no forced stop and no question | The question of #6 and the forced stop come with #10. |
 | The PUUID (#9) | It comes from the local API and stays only in the encrypted part of the vault | The PUUID is personal data. |
 
+## Onar decided (2026-12-16, the first test of the save)
+
+| Topic | Decision | Reason |
+|---|---|---|
+| "Stay signed in" at a save (#9) | If the local API tells `persistLogin: false`, the session file decides. It must hold a session of the active account. The app compares the claim `sub` of the `id_token` with the PUUID | The API told "not kept" for a sign-in that the file held. Without the comparison, an old session can go below a wrong name. |
+| The package `base64` (#9, #10) | It becomes a direct package of `bladesurge-core` | The claims in the `id_token` are base64. The lock file had the package before. The core also uses `serde_json`, which the app has from #9. |
+| The plan of #10 | Approved (gate 1) | Onar read the short form of the plan. |
+| The merge of the PR of #9 | Onar runs the save with the real Riot Client. If it passes, Claude merges the PR | Onar gave this instruction for this PR. The rule that Onar merges all other PRs stays. |
+
 ## Defaults (2026-12-06)
 
 | Topic | Default | Reason |
