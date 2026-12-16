@@ -26,6 +26,8 @@ use crate::processes::ToolhelpProcesses;
 use crate::riot_api::UreqConnector;
 use crate::riot_files::{RiotFiles, RiotLockfile};
 use crate::riot_writer::RiotFileWriter;
+use crate::single_instance;
+use crate::switch_parts::RunError;
 use crate::vault_file::{FileVaultStore, default_vault_path};
 
 /// The path of the real vault file. `None` if `%LOCALAPPDATA%` is not set.
@@ -41,6 +43,18 @@ fn list_lines(index: &[IndexEntry]) -> Vec<String> {
         return vec!["No account is saved.".to_owned()];
     }
     index.iter().map(|row| row.name.clone()).collect()
+}
+
+/// Read the names of the saved accounts. It needs no unlock and shows no
+/// prompt. No vault means no account.
+pub fn account_names() -> Result<Vec<String>, VaultError> {
+    let path = real_vault_path().ok_or(VaultError::NoVault)?;
+    let keys = HelloKeySource::new(config::HELLO_KEY_NAME, KeyMode::OpenOnly);
+    match Vault::new(keys, FileVaultStore::new(path)).read_index() {
+        Ok(index) => Ok(index.into_iter().map(|entry| entry.name).collect()),
+        Err(VaultError::NoVault) => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
 }
 
 /// Print the names of the saved accounts. Give the exit code of the program.
@@ -165,6 +179,10 @@ pub fn save_active(name: &str) -> i32 {
     // An error means that the thread has a mode already, which is fine.
     let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
 
+    let Some(_one) = single_instance::acquire(config::CHANGE_MUTEX_NAME) else {
+        println!("{}", RunError::Busy);
+        return 1;
+    };
     let Some(local) = std::env::var_os(config::LOCAL_APP_DATA_VAR).map(PathBuf::from) else {
         println!("The app cannot find the folder for the local app data.");
         return 1;

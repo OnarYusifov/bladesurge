@@ -15,6 +15,9 @@ pub enum Command {
     SaveActive(String),
     /// Switch to the saved account with this name and open Riot Client at the game.
     Switch(String, Game),
+    /// Open the popup with synthetic accounts. Only for the debug program.
+    #[cfg(debug_assertions)]
+    PopupPreview(String),
 }
 
 /// The usage line. The release program has no console, so the output of a
@@ -49,6 +52,11 @@ where
             };
             Command::Switch(name, game)
         }
+        #[cfg(debug_assertions)]
+        Some("--popup-preview") => match args.next() {
+            Some(screen) => Command::PopupPreview(screen),
+            None => return Err("--popup-preview".to_owned()),
+        },
         Some(other) => return Err(other.to_owned()),
     };
     match args.next() {

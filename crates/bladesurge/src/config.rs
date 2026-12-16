@@ -2,10 +2,6 @@
 
 use std::time::Duration;
 
-/// The width of the popup, in logical pixels.
-pub const POPUP_WIDTH: f32 = 240.0;
-/// The height of the popup, in logical pixels.
-pub const POPUP_HEIGHT: f32 = 80.0;
 /// The space between the popup and the edge of the work area or the icon.
 pub const SCREEN_MARGIN: f32 = 8.0;
 /// A click on the icon closes the popup by focus loss first. A click that
@@ -14,10 +10,11 @@ pub const REOPEN_GUARD: Duration = Duration::from_millis(400);
 /// The focus loss can come a moment before the tray event of the mouse-down.
 /// A close this much before the mouse-down still counts as a close by this click.
 pub const PRESS_MARGIN: Duration = Duration::from_millis(100);
-/// The text of the tooltip of the tray icon.
-pub const TOOLTIP: &str = "Bladesurge";
 /// The name of the mutex that makes sure that only one instance runs.
 pub const INSTANCE_MUTEX_NAME: &str = "Local\\Bladesurge.SingleInstance";
+/// The name of the mutex that allows only one switch or save at a time, in the
+/// popup and in the commands.
+pub const CHANGE_MUTEX_NAME: &str = "Local\\Bladesurge.AccountChange";
 /// The name of the Windows Hello key of the vault.
 pub const HELLO_KEY_NAME: &str = "Bladesurge";
 /// The name of the app folder in `%LOCALAPPDATA%`.
@@ -81,3 +78,15 @@ pub const TEMP_FILE_SUFFIX: &str = ".tmp";
 pub const PATH_PART_MAX_LEN: usize = 200;
 /// The time between two lines about the wait for a game.
 pub const WAIT_REPORT_INTERVAL: Duration = Duration::from_secs(15);
+/// The folder of the product data of Riot, below `%PROGRAMDATA%`.
+pub const METADATA_PATH: &str = r"Riot Games\Metadata";
+/// The name of the product data of League of Legends.
+pub const LOL_METADATA_NAME: &str = "league_of_legends.live";
+/// The name of the product data of VALORANT.
+pub const VALORANT_METADATA_NAME: &str = "valorant.live";
+/// The size of the picture that the app takes from a game icon file.
+pub const GAME_ICON_SIZE: u8 = 64;
+/// The maximum size of a game icon file, in bytes.
+pub const GAME_ICON_MAX_LEN: u64 = 4 * 1024 * 1024;
+/// The sign-in options of Windows.
+pub const SIGN_IN_SETTINGS_URL: &str = "ms-settings:signinoptions";

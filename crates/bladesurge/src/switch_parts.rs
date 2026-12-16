@@ -29,6 +29,7 @@ use crate::riot_files::{RiotFiles, RiotLockfile};
 use crate::riot_start::RiotClientStarter;
 use crate::riot_writer::RiotFileWriter;
 use crate::save_cmd::SystemClock;
+use crate::single_instance;
 use crate::stopper::ProcessKiller;
 use crate::vault_file::{FileVaultStore, default_vault_path};
 
@@ -96,6 +97,8 @@ impl RealParts {
 /// The reasons why a switch does not run to the end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunError {
+    /// Another switch or a save runs, in the app or in a command.
+    Busy,
     /// The folder for the local app data is not known.
     NoLocalAppData,
     /// The folder for the program data is not known.
@@ -107,6 +110,9 @@ pub enum RunError {
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Busy => f.write_str(
+                "Another switch or a save runs. Wait until it ends. Then try again. Nothing changed.",
+            ),
             Self::NoLocalAppData => f.write_str(
                 "The app cannot find the folder for the local app data. Nothing changed.",
             ),
@@ -130,12 +136,16 @@ fn env_path(name: &str) -> Option<PathBuf> {
 /// The function blocks until the switch ends. It uses the key of Windows
 /// Hello that exists. It never makes a key, because a vault that exists
 /// opens only with the key that exists.
+///
+/// Only one switch or save runs at a time. A second one gives
+/// [`RunError::Busy`] and changes nothing.
 pub fn run_switch(
     account: &str,
     game: Game,
     prompts: &dyn SwitchPrompts,
     observer: &dyn SwitchObserver,
 ) -> Result<SwitchOutcome, RunError> {
+    let _one = single_instance::acquire(config::CHANGE_MUTEX_NAME).ok_or(RunError::Busy)?;
     let local = env_path(config::LOCAL_APP_DATA_VAR).ok_or(RunError::NoLocalAppData)?;
     let program_data = env_path(config::PROGRAM_DATA_VAR).ok_or(RunError::NoProgramData)?;
     run_switch_in(
