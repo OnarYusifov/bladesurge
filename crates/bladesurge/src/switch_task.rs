@@ -5,7 +5,7 @@
 //! through the [`SwitchTask`]. The [`QuitGate`] stops a quit of the app while
 //! the session files change.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -123,7 +123,14 @@ impl SwitchPrompts for TaskPrompts {
         }
         self.answers.recv().unwrap_or(false)
     }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
 }
+
+/// The reason of the unwind that ends a switch when the app quits.
+struct AppQuits;
 
 /// The switch side: it sends the steps and holds the gate.
 struct TaskObserver {
@@ -136,11 +143,10 @@ impl SwitchObserver for TaskObserver {
         match step {
             SwitchStep::ClosingClient | SwitchStep::RestoringSession => {
                 if !self.gate.enter() {
-                    // The app quits now, and nothing changed. The end of the
-                    // program ends this thread.
-                    loop {
-                        thread::park();
-                    }
+                    // The app quits now, and nothing changed. The unwind
+                    // erases the key and the sessions of the open vault. It
+                    // prints nothing, and `start` catches it.
+                    resume_unwind(Box::new(AppQuits));
                 }
             }
             SwitchStep::UnlockPrompt | SwitchStep::WaitingForSignIn => self.gate.leave(),
@@ -294,6 +300,7 @@ mod tests {
             gone.recv().expect("go");
             assert_eq!(prompts.wait_for_game(left), WaitControl::Cancel);
             assert!(!prompts.ask(Question::MatchOpen));
+            assert!(prompts.is_cancelled());
             Err(RunError::Switch(SwitchError::WaitCancelled))
         });
         let wait = SwitchEvent::Wait(Duration::from_secs(2));
@@ -323,6 +330,28 @@ mod tests {
         );
         assert_eq!(next(&mut events), SwitchEvent::End(SwitchEnd::Crashed));
         assert!(gate.try_quit());
+    }
+
+    #[test]
+    fn a_quit_before_the_close_ends_the_switch_and_drops_its_data() {
+        struct Secret(Arc<AtomicBool>);
+        impl Drop for Secret {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let (sender, mut events) = unbounded();
+        let gate = Arc::new(QuitGate::default());
+        assert!(gate.try_quit());
+        let erased = Arc::new(AtomicBool::new(false));
+        let secret = Secret(Arc::clone(&erased));
+        let _task = start(target(), gate, sender, move |_, _, observer| {
+            let _secret = secret;
+            observer.step(SwitchStep::ClosingClient);
+            unreachable!("the close must not start");
+        });
+        assert_eq!(next(&mut events), SwitchEvent::End(SwitchEnd::Crashed));
+        assert!(erased.load(Ordering::SeqCst));
     }
 
     #[test]

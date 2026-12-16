@@ -385,6 +385,23 @@ fn a_cancel_during_the_wait_closes_nothing_and_asks_for_no_gesture() {
 }
 
 #[test]
+fn a_cancel_after_the_last_look_at_the_game_asks_for_no_gesture() {
+    let (sim, vault) = world();
+    sim.add_process(900, "VALORANT-Win64-Shipping.exe");
+    // The game closes, and the cancel comes in the same second.
+    sim.game_leaves_at.set(Some(1));
+    sim.late_cancel.set(true);
+    assert_refused(&sim, &vault, SwitchError::WaitCancelled, 0);
+}
+
+#[test]
+fn a_cancel_during_the_unlock_closes_nothing() {
+    let (sim, vault) = world();
+    *sim.after_unlock.borrow_mut() = Some(Box::new(|sim| sim.late_cancel.set(true)));
+    assert_refused(&sim, &vault, SwitchError::WaitCancelled, 1);
+}
+
+#[test]
 fn a_game_that_stays_open_ends_the_wait_after_the_wait_time() {
     let (sim, vault) = world_with(|sim| {
         sim.config.game_wait = Duration::from_secs(3);

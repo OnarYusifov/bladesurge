@@ -281,7 +281,6 @@ fn focus_ring(gap: f32) -> Div {
 fn button(
     id: impl Into<ElementId>,
     label: &'static str,
-    focus: Focus,
     is_main: bool,
     has_focus: bool,
 ) -> Stateful<Div> {
@@ -314,7 +313,6 @@ fn button(
         .cursor_pointer()
         .hover(move |button| button.bg(rgb(hover)))
         .active(move |button| button.bg(rgb(pressed)))
-        .on_click(move |_, _, cx| cx.defer(move |cx| popup::activate(focus, cx)))
         .child(label)
         .when(has_focus, |button| {
             button.child(focus_ring(if is_main { theme::FOCUS_GAP } else { 0.0 }))
@@ -418,15 +416,18 @@ fn message(message: &Message, model: &PopupModel) -> Div {
     };
     let actions = message.actions.iter().enumerate().map(|(index, action)| {
         let is_main = index == 0 && action.action != Action::Cancel;
-        let focus = Focus::Action(index);
-        button(
-            ("action", index),
-            action.label,
-            focus,
-            is_main,
-            model.focus() == Some(focus),
-        )
-        .flex_1()
+        let has_focus = model.focus() == Some(Focus::Action(index));
+        let shown = message.clone();
+        button(("action", index), action.label, is_main, has_focus)
+            .on_click(move |event, _, cx| {
+                // The second click of a double click is not an answer to the
+                // question that comes after the first one.
+                if event.click_count() <= 1 {
+                    let shown = shown.clone();
+                    cx.defer(move |cx| popup::press(index, &shown, cx));
+                }
+            })
+            .flex_1()
     });
     div()
         .p(px(theme::SPACE_MESSAGE))

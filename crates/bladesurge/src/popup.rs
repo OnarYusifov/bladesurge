@@ -24,6 +24,7 @@ use crate::switch_parts::RunError;
 use crate::switch_task::{self, QuitGate, SwitchTask};
 use crate::theme;
 use crate::tray::Tray;
+use crate::ui_text::Message;
 use crate::windows_look;
 
 /// The function that runs a switch. It blocks.
@@ -49,6 +50,8 @@ pub struct AppState {
     task: Option<SwitchTask>,
     gate: Arc<QuitGate>,
     popup: Option<WindowHandle<PopupView>>,
+    /// GPUI makes the window now, and no handle exists.
+    is_opening: bool,
     /// The popup is below the icon, so its top edge stays in place.
     is_below: bool,
     closed_at: Option<Instant>,
@@ -69,6 +72,7 @@ impl AppState {
             task: None,
             gate: Arc::default(),
             popup: None,
+            is_opening: false,
             is_below: false,
             closed_at: None,
             pressed_at: None,
@@ -117,6 +121,17 @@ pub fn activate(focus: Focus, cx: &mut App) {
                 act(button.action, cx);
             }
         }
+    }
+}
+
+/// Do the action of a button that Onar clicked. `shown` is the message that the
+/// button belongs to. The screen can change before the click arrives, and the
+/// click must not answer a new question.
+pub fn press(index: usize, shown: &Message, cx: &mut App) {
+    if cx.global::<AppState>().model.message().as_ref() == Some(shown) {
+        activate(Focus::Action(index), cx);
+    } else {
+        log("click ignored: the screen changed");
     }
 }
 
@@ -268,6 +283,9 @@ pub fn toggle(rect: tray_icon::Rect, cx: &mut App) {
         close(cx);
         return;
     }
+    if state.is_opening {
+        return;
+    }
     if !should_open(pressed_at, state.closed_at, Instant::now()) {
         log("click ignored: the popup closed by focus loss on this click");
         return;
@@ -279,7 +297,7 @@ pub fn toggle(rect: tray_icon::Rect, cx: &mut App) {
 pub fn keep_open(rect: tray_icon::Rect, cx: &mut App) {
     let state = cx.global_mut::<AppState>();
     state.icon_rect = Some(rect);
-    if state.popup.is_none() {
+    if state.popup.is_none() && !state.is_opening {
         open(rect, cx);
     }
 }
@@ -287,7 +305,7 @@ pub fn keep_open(rect: tray_icon::Rect, cx: &mut App) {
 /// Opens the popup from the menu of the tray icon.
 pub fn open_from_menu(cx: &mut App) {
     let state = cx.global_mut::<AppState>();
-    if state.popup.is_some() {
+    if state.popup.is_some() || state.is_opening {
         return;
     }
     let rect = state
@@ -363,7 +381,9 @@ fn show(rect: tray_icon::Rect, cx: &mut App) {
 
     let display = target_display(rect, cx);
     let (bounds, is_below) = popup_bounds(rect, height, display.as_deref());
-    cx.global_mut::<AppState>().is_below = is_below;
+    let state = cx.global_mut::<AppState>();
+    state.is_below = is_below;
+    state.is_opening = true;
     let display_id = display.as_ref().map(|display| display.id());
 
     let options = WindowOptions {
@@ -381,6 +401,11 @@ fn show(rect: tray_icon::Rect, cx: &mut App) {
     };
 
     let task = cx.open_window(options, |window, cx| {
+        // Keep the handle before the first event of the window. A loss of the
+        // focus can come before the task below continues.
+        let state = cx.global_mut::<AppState>();
+        state.is_opening = false;
+        state.popup = window.window_handle().downcast();
         cx.new(|cx| {
             cx.observe_window_activation(window, |_, window, cx| {
                 let active = window.is_window_active();
@@ -402,13 +427,20 @@ fn show(rect: tray_icon::Rect, cx: &mut App) {
 
     cx.spawn(async move |cx: &mut AsyncApp| match task.await {
         Ok(handle) => {
+            // This does nothing when the popup is closed again.
             cx.update(|cx| {
-                cx.global_mut::<AppState>().popup = Some(handle);
                 let _ = handle.update(cx, |_, window, _| window.activate_window());
             });
             log(&format!("popup opened at {bounds:?}"));
         }
-        Err(error) => log(&format!("popup error: {error}")),
+        Err(error) => {
+            cx.update(|cx| {
+                let state = cx.global_mut::<AppState>();
+                state.is_opening = false;
+                state.popup = None;
+            });
+            log(&format!("popup error: {error}"));
+        }
     })
     .detach();
 }

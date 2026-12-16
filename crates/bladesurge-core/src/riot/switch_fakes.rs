@@ -107,6 +107,8 @@ pub(crate) struct Sim {
     pub(crate) dead_answer: Cell<bool>,
     pub(crate) wait_lefts: RefCell<Vec<Duration>>,
     pub(crate) cancel_wait_at: Cell<Option<u32>>,
+    /// A cancel that comes after the last look at the game.
+    pub(crate) late_cancel: Cell<bool>,
     /// The game processes go away at this call of the wait.
     pub(crate) game_leaves_at: Cell<Option<u32>>,
 
@@ -173,6 +175,7 @@ impl Sim {
             dead_answer: Cell::new(true),
             wait_lefts: RefCell::new(Vec::new()),
             cancel_wait_at: Cell::new(None),
+            late_cancel: Cell::new(false),
             game_leaves_at: Cell::new(None),
             key_calls: Cell::new(0),
             key_error: Cell::new(None),
@@ -523,6 +526,10 @@ impl SwitchPrompts for Sim {
             Question::SessionNotKept => self.not_kept_answer.get(),
             Question::SessionDead => self.dead_answer.get(),
         }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.late_cancel.get()
     }
 }
 
