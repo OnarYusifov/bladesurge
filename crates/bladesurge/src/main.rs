@@ -23,6 +23,7 @@ mod riot_writer;
 mod save_cmd;
 mod selftest;
 mod single_instance;
+mod stopper;
 mod tray;
 mod vault_file;
 
