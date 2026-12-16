@@ -115,6 +115,20 @@ pub trait SessionFileSource {
     ) -> Result<Zeroizing<Vec<u8>>, FileError>;
 }
 
+/// The write access to the session files. The app implements it.
+///
+/// The real code must refuse each reparse point (a link or a junction) on the
+/// path, as the read code does. It must write only below the two roots.
+pub trait SessionFileWriter {
+    /// Write one file. Make the missing sub-folders. Replace a file that
+    /// exists. Give the kind `Locked` if another process uses the file.
+    fn write(&self, root: SaveRoot, relative: &str, bytes: &[u8]) -> Result<(), FileError>;
+
+    /// Remove one file. A file that does not exist is not an error. Give the
+    /// kind `Locked` if another process uses the file.
+    fn remove(&self, root: SaveRoot, relative: &str) -> Result<(), FileError>;
+}
+
 /// The reasons why the files of a save cannot be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilesError {
@@ -261,7 +275,7 @@ fn read_limited(
     Ok(bytes)
 }
 
-fn is_lockfile(relative: &str) -> bool {
+pub(crate) fn is_lockfile(relative: &str) -> bool {
     relative
         .rsplit(['/', '\\'])
         .next()
@@ -325,9 +339,11 @@ struct SubjectClaim<'a> {
     sub: &'a str,
 }
 
-/// Compare the claim `sub` of a token with a PUUID. A token with a wrong form
-/// gives `None`.
-fn token_is_of(token: &[u8], puuid: &Puuid) -> Option<bool> {
+/// Decode the claims of a token and give the claim `sub` to a function.
+///
+/// A token with a wrong form, or with an empty `sub`, gives `None`. The
+/// decoded bytes stay in one buffer that erases itself on drop.
+fn with_subject<R>(token: &[u8], use_subject: impl FnOnce(&str) -> R) -> Option<R> {
     let mut parts = token.split(|byte| *byte == b'.');
     let (_header, claims, _signature) = (parts.next()?, parts.next()?, parts.next()?);
     if parts.next().is_some() {
@@ -339,7 +355,45 @@ fn token_is_of(token: &[u8], puuid: &Puuid) -> Option<bool> {
     if claim.sub.is_empty() {
         return None;
     }
-    Some(claim.sub.eq_ignore_ascii_case(puuid.expose()))
+    Some(use_subject(claim.sub))
+}
+
+/// Compare the claim `sub` of a token with a PUUID. A token with a wrong form
+/// gives `None`.
+fn token_is_of(token: &[u8], puuid: &Puuid) -> Option<bool> {
+    with_subject(token, |sub| sub.eq_ignore_ascii_case(puuid.expose()))
+}
+
+/// Give the claim `sub` of a token as a PUUID. A token with a wrong form, or
+/// a `sub` that is not a PUUID, gives `None`.
+fn token_puuid(token: &[u8]) -> Option<Puuid> {
+    with_subject(token, |sub| Puuid::parse(sub).ok()).flatten()
+}
+
+/// Tell whose session a session file holds, from the claim `sub` of its
+/// `id_token`.
+///
+/// The function gives `None` when the file has no readable `id_token`, when
+/// one token has a wrong form, or when the tokens name different accounts.
+/// It reads no other claim. The caller must make sure that the file holds a
+/// session (see [`holds_session`]).
+pub fn session_puuid(bytes: &[u8]) -> Option<Puuid> {
+    let mut found: Option<Puuid> = None;
+    for line in bytes.split(|byte| *byte == b'\n') {
+        let Some(value) = trim_start(line).strip_prefix(b"id_token:") else {
+            continue;
+        };
+        if !is_real_value(value) {
+            continue;
+        }
+        let puuid = token_puuid(unquote(trim(value)))?;
+        match &found {
+            Some(first) if !first.expose().eq_ignore_ascii_case(puuid.expose()) => return None,
+            Some(_) => {}
+            None => found = Some(puuid),
+        }
+    }
+    found
 }
 
 fn is_refresh_token_line(line: &[u8]) -> bool {
@@ -497,6 +551,30 @@ mod tests {
 
     fn token(claims: &str) -> String {
         format!("synthetic.{}.synthetic", URL_SAFE_NO_PAD.encode(claims))
+    }
+
+    #[test]
+    fn the_account_of_a_file_comes_from_the_subject_of_its_tokens() {
+        let same = token(&format!(r#"{{"sub":"{PUUID}"}}"#));
+        let other = token(r#"{"sub":"00000000-0000-4000-8000-000000000001"}"#);
+        let puuid = |text: &str| session_puuid(text.as_bytes()).map(|p| p.expose().to_owned());
+        assert_eq!(
+            puuid(&format!("id_token: \"{same}\"\n")).as_deref(),
+            Some(PUUID)
+        );
+        // The same account twice is good.
+        assert_eq!(
+            puuid(&format!("id_token: {same}\n  id_token: '{same}'\n")).as_deref(),
+            Some(PUUID)
+        );
+        // Tokens of two accounts, a token that is not readable, a `sub` that
+        // is not a PUUID, and no token: no account.
+        assert!(puuid(&format!("id_token: {same}\nid_token: {other}\n")).is_none());
+        assert!(puuid(&format!("id_token: {same}\nid_token: broken\n")).is_none());
+        assert!(puuid(&format!("id_token: {}\n", token(r#"{"sub":"a b"}"#))).is_none());
+        assert!(puuid(&format!("id_token: {}\n", token(r#"{"sub":""}"#))).is_none());
+        assert!(puuid("refresh_token: abc\nid_token: \"\"\n").is_none());
+        assert!(puuid("").is_none());
     }
 
     #[test]

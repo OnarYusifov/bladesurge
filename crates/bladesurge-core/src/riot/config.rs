@@ -29,6 +29,21 @@ pub const DEFAULT_LOL_CLIENT_PROCESSES: &[&str] = &[
     "LeagueClientUxRender.exe",
 ];
 
+/// The processes of Vanguard. Bladesurge never stops them. The names have no
+/// `.exe` and the comparison ignores the case. This list is a safety limit,
+/// so it is not a field of [`RiotConfig`].
+pub const VANGUARD_PROCESSES: &[&str] = &["vgc", "vgtray"];
+
+/// The phases of the LoL client that need a question before a close.
+pub const DEFAULT_QUESTION_PHASES: &[&str] = &[
+    "ReadyCheck",
+    "ChampSelect",
+    "GameStart",
+    "InProgress",
+    "Reconnect",
+    "CheckedIntoTournament",
+];
+
 /// The name of the session file.
 pub const DEFAULT_SESSION_FILE_NAME: &str = "RiotGamesPrivateSettings.yaml";
 
@@ -51,6 +66,34 @@ pub struct RiotConfig {
     pub read_retries: u32,
     /// The pause between two tries to read a locked file.
     pub retry_pause: Duration,
+    /// The number of new tries to write or remove a file that is locked.
+    pub write_retries: u32,
+    /// The maximum number of rounds of the forced stop.
+    pub stop_rounds: u32,
+    /// The time to wait for the processes to stop after one round of the
+    /// forced stop.
+    pub stop_wait: Duration,
+    /// The phases of the LoL client that need a question. Compare without
+    /// case.
+    pub question_phases: Vec<String>,
+    /// The maximum time to wait for a game to close.
+    pub game_wait: Duration,
+    /// The time between two looks at the game processes.
+    pub game_poll_interval: Duration,
+    /// The launch argument for the product League of Legends.
+    pub launch_lol: String,
+    /// The launch argument for the product VALORANT.
+    pub launch_valorant: String,
+    /// The launch argument for the patchline.
+    pub launch_patchline: String,
+    /// The maximum time to wait for the sign-in after the start.
+    pub result_wait: Duration,
+    /// The time between two looks at the sign-in state.
+    pub result_poll_interval: Duration,
+    /// The time that a sign-in prompt must stay before the app tells that the
+    /// session is dead. Riot Client can show the prompt for a short time
+    /// while it restores a session.
+    pub dead_session_stable: Duration,
     /// The maximum number of files in one save.
     pub max_files: usize,
     /// The maximum size of all files in one save, in bytes.
@@ -75,6 +118,18 @@ impl Default for RiotConfig {
             poll_interval: Duration::from_millis(250),
             read_retries: 5,
             retry_pause: Duration::from_millis(200),
+            write_retries: 5,
+            stop_rounds: 4,
+            stop_wait: Duration::from_secs(2),
+            question_phases: owned(DEFAULT_QUESTION_PHASES),
+            game_wait: Duration::from_secs(180),
+            game_poll_interval: Duration::from_secs(1),
+            launch_lol: "--launch-product=league_of_legends".to_owned(),
+            launch_valorant: "--launch-product=valorant".to_owned(),
+            launch_patchline: "--launch-patchline=live".to_owned(),
+            result_wait: Duration::from_secs(45),
+            result_poll_interval: Duration::from_millis(500),
+            dead_session_stable: Duration::from_secs(5),
             max_files: 256,
             max_total_bytes: 16 * 1024 * 1024,
             name_min_len: 1,
