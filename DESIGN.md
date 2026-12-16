@@ -1,0 +1,182 @@
+# Bladesurge: design
+
+This file is the visual design of the tray popup and the tray icon. Onar selected it on 2026-12-16 (#11). The words come from `docs/glossary.md`.
+
+The drawings are in the [Figma file](https://www.figma.com/design/iWBw2WiiyEH4l4ctpraV0t/) of Onar: the pages Screens, Components and Foundations. The file holds artwork of Riot, so it stays private. If this file and Figma are different, ask Onar.
+
+## 1. The idea
+
+- A command panel: dark only, dense, one neutral palette.
+- Colour has two jobs. The game icon gets its colour under the pointer or with the focus. Red shows a problem or erases data.
+- No eyebrow text. No decoration. No settings window.
+- The mark is two blades that pass each other. One account goes out, one account comes in.
+
+## 2. Colour
+
+The code holds the names in one theme module. A view uses a name, not a value.
+
+| Name | Value | Use |
+|---|---|---|
+| `bg_canvas` | `#0C0D0F` | Text field |
+| `bg_panel` | `#1A1B1E` | Popup |
+| `bg_hover` | `#24262A` | Row under the pointer, row of the switch |
+| `bg_control` | `#2D3035` | Button, game button, account menu |
+| `bg_control_hover` | `#3A3D44` | Button under the pointer |
+| `bg_control_pressed` | `#24262A` | Pressed button |
+| `bg_primary` | `#ECEEF1` | Main action, toggle on |
+| `bg_primary_hover` | `#FFFFFF` | Main action under the pointer |
+| `bg_primary_pressed` | `#D3D6DB` | Pressed main action |
+| `bg_alert` | `#3B2322` | Button that erases |
+| `bg_alert_hover` | `#4C2B29` | Button that erases, under the pointer |
+| `text_primary` | `#ECEEF1` | Names, titles, the dot, the steps |
+| `text_secondary` | `#B6BAC2` | Message text, icons |
+| `text_muted` | `#91959E` | Status, help |
+| `text_on_primary` | `#1A1B1E` | Text on the main action |
+| `text_alert` | `#F58478` | Dead session, problem, "Remove" |
+| `border_default` | `#2D3035` | Lines in the popup |
+| `border_strong` | `#4C5059` | Text field, account menu |
+| `border_focus` | `#FFFFFF` | Keyboard focus |
+| `border_alert` | `#F58478` | Text field with an error |
+
+## 3. Text
+
+The typeface is Inter. The app contains the font files, because Windows does not have Inter.
+
+| Style | Size / line | Weight | Use |
+|---|---|---|---|
+| Title | 13 / 20 | Semi bold | Header, title of a message |
+| Name | 13 / 20 | Medium | Account name, button |
+| Body | 13 / 20 | Regular | Message text |
+| Small | 12 / 16 | Regular | Status, help |
+
+## 4. Size
+
+| Value | Use |
+|---|---|
+| 320 | Width of the popup. The height comes from the content |
+| 40 | Height of the header and of the footer |
+| 36 | Height of an account row and of the LoL settings row |
+| 32 | Height of a text field |
+| 28 | Height of a button. A game button is 28 x 28, its icon is 20 x 20 |
+| 16 | Space around a message. Size of an icon |
+| 8 | Corner of the popup and of the account menu |
+| 6 | Space between the edge of the popup and a row |
+| 4 | Corner of a button, a row and a text field |
+
+The focus ring is 1.5 wide. On a light control it has a gap of 2.
+
+## 5. Motion
+
+| Time | Use |
+|---|---|
+| 0 ms | The popup opens and closes |
+| 80 ms | Colour under the pointer |
+| 160 ms | Toggle, step segment |
+| 900 ms | One turn of the progress ring |
+
+If "Animation effects" is off in Windows, only the progress text changes.
+
+## 6. Components
+
+| Component | States |
+|---|---|
+| Game button (LoL, VAL) | Default, hover, pressed, focus, busy, disabled. The icon is grey at rest |
+| Button | Main, secondary, alert, quiet. Each has default, hover, pressed, focus, disabled |
+| Icon button | Opens the account menu, or closes the popup |
+| Toggle | On, off |
+| Text field | Empty, focus, filled, error |
+| Account row | Default, hover, switch in progress, dimmed, dead session, rename. The dot marks the active account |
+| LoL settings row | Locked, unlocked, dimmed |
+| Header | The app, or the account and the game of a switch, or a title. The close button is always at the right |
+| Footer | "Add account" and "Quit", or the four steps, or the result |
+| Message | Question, wait, problem. The main action is at the left |
+| Account menu | "Rename", "Remove" |
+
+The icons come from Lucide (ISC licence): plus, more, check, alert, pencil, trash, spinner, close.
+
+## 7. The popup
+
+- A click or a double click on the tray icon opens the popup and keeps it open.
+- The popup opens above the tray icon, with a space of 8.
+- At rest, a click in another place closes the popup.
+- During a switch, a save or a message, a loss of the focus does not close the popup. The Windows Hello dialog takes the focus.
+- The close button, Esc and a click on the tray icon always close the popup.
+- A close during a switch does not stop the switch. The tray icon shows "busy", and its tooltip shows the step. A click on the icon opens the popup again.
+- In a question, a close is the same as "Cancel".
+- After a good result, the popup closes after two seconds.
+- The arrow keys move the focus. Enter starts the switch.
+- The list shows a maximum of eight rows, then it scrolls. A long name is cut.
+
+The order from top to bottom: the header, the account rows, the LoL settings row, the footer.
+
+## 8. The text of the screens
+
+`<account>` and `<active>` are account names. `<game>` is `League of Legends` or `VALORANT`.
+
+### The steps of a switch
+
+1. `Riot Client closes`
+2. `Use your Windows Hello gesture`
+3. `Bladesurge restores the session`
+4. `Riot Client signs in`
+5. The result: `<game> starts`
+
+A save uses the same footer. The first account needs two gestures: `Use your Windows Hello gesture (1 of 2)`. The result is `<account> is saved`.
+
+### Questions before the switch
+
+A wait shows `Bladesurge waits` and the time that is left.
+
+| Title | Text | Actions |
+|---|---|---|
+| A game is open | Close `<game>`. The switch continues after that. | Cancel |
+| A champion select or a match is open | Close it and switch? `<active>` can get a penalty. | Close and switch, Cancel |
+| The active account is not saved | A switch now loses its session. Add the account first. | Add account, Cancel |
+| `<active>` does not stay signed in | "Stay signed in" is off in Riot Client. The switch does not save this session. | Switch, Cancel |
+
+### Problems during the switch
+
+| Title | Text | Actions |
+|---|---|---|
+| The unlock was cancelled | Riot Client is closed. `<active>` is still the active account. | Try again, Close |
+| Riot Client did not close | Close Riot Client in Task Manager. Then try again. | Try again, Cancel |
+| The session is not restored | Bladesurge cannot write the session files. `<active>` is still the active account. | Try again, Close |
+| A different account is signed in | Riot Client did not sign in to `<account>`. Sign in to `<account>` again. | Sign in, Close |
+| Riot Client does not answer | The session is restored, but the result is not known. Look at Riot Client. | Close |
+| The vault cannot be opened | The vault file is damaged, or the vault key is not correct. No session changed. | Try again, Close |
+| Windows Hello is not available | Set up Windows Hello in the Windows settings. Then try again. | Open settings, Close |
+
+### Dead session
+
+The wait for the sign-in shows `Bladesurge waits for the sign-in`.
+
+| Title | Text | Actions |
+|---|---|---|
+| The session of `<account>` is dead | Sign in to Riot Client with "Stay signed in". Bladesurge then saves the new session. | Cancel |
+| `<account>` is signed in | Riot Client closes for the save. Windows Hello asks for your gesture. | Save session, Cancel |
+| This is not `<account>` | Riot Client is signed in to a different account. Sign in to `<account>`. | Try again, Cancel |
+
+After a cancel, the account row shows `Dead session` and the button `Sign in`.
+
+### Accounts
+
+| Screen | Text | Actions |
+|---|---|---|
+| No accounts | Sign in to Riot Client with "Stay signed in". Then add the account. | Add account, Quit |
+| Add account | Riot Client closes for the save. Windows Hello asks for your gesture. | Save account, Cancel |
+| Add account: help of the name | The name is not encrypted. Do not use a secret. | |
+| Add account: name in use | Another account has this name. Use a different name. | "Save account" is off |
+| No account is signed in | Sign in to Riot Client with "Stay signed in". Then try again. | Try again, Cancel |
+| The League of Legends client is open | Close it. Then try again. | Try again, Cancel |
+| Remove `<account>`? | This erases the saved session. The Riot account does not change. Windows Hello asks for your gesture. | Remove, Cancel |
+
+### LoL settings
+
+`LoL settings`, with `Locked` or `Unlocked until LoL closes`.
+
+## 9. The tray icon
+
+- 16 x 16, with a white mark for a dark taskbar and a dark mark for a light taskbar.
+- Busy: one blade is dim.
+- Attention: a red dot. A session is dead, or a switch has a problem.
+- The menu of a right click has `Open Bladesurge`, `Start with Windows` with a check mark, and `Quit`. Windows draws the menu.

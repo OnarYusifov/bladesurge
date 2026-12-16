@@ -106,6 +106,16 @@ All decisions, with the date, the reason and the issue. **Default** means that C
 | The switch test (#3, #10) | Onar did not do the test T2 by hand. The first switch between two real accounts with the app is that test. It is the acceptance test of #10 | The test by hand has many steps with sessions in plain text. The app does the same steps with the vault. |
 | What a save contains | The full `Data` folder of Riot Client and the session file of the LoL client. See `docs/riot-session.md` section 2 | The save continues to work if Riot divides the session into more files. The plan of #9 can change this. |
 
+## Onar decided (2026-12-16, the visual design)
+
+| Topic | Decision | Reason |
+|---|---|---|
+| The design direction (#11) | The monochrome command panel. The full design is in `DESIGN.md` | Onar compared it with a second design in strong colours and selected this one. |
+| The popup during a switch (#11, #12) | The popup stays open during a switch. Onar can close it easily at any time | The Windows Hello dialog takes the focus, so a close at the loss of the focus hides the progress. |
+| Start with Windows (#11, #16) | The setting is in the menu of the tray icon | The app needs no settings window. |
+| The typeface (#11) | Inter. The app contains the font files | Onar's choice. |
+| A double click on the tray icon (#7, #11) | It opens the popup and keeps it open. This is the decision for now | A standalone window can come later. That is not confirmed. |
+
 ## Facts (2026-12-06)
 
 | Fact | Source |
