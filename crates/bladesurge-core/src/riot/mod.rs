@@ -21,4 +21,10 @@ pub mod switch;
 mod fakes;
 
 #[cfg(test)]
+mod switch_fakes;
+
+#[cfg(test)]
+mod switch_tests;
+
+#[cfg(test)]
 mod tests;
