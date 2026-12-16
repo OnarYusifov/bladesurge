@@ -243,12 +243,7 @@ fn vault_error(error: VaultError) -> SaveError {
 }
 
 fn validate_name(name: &str, config: &RiotConfig) -> Result<(), SaveError> {
-    let length = name.chars().count();
-    let good = length >= config.name_min_len
-        && length <= config.name_max_len
-        && !name.chars().any(char::is_control)
-        && !name.trim().is_empty();
-    if good {
+    if crate::accounts::is_valid_name(name, config) {
         Ok(())
     } else {
         Err(SaveError::InvalidName)
