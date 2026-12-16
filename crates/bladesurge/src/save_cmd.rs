@@ -70,7 +70,7 @@ pub fn list_accounts() -> i32 {
 }
 
 /// The real clock.
-struct SystemClock;
+pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now_unix(&self) -> u64 {

@@ -27,6 +27,8 @@ mod save_cmd;
 mod selftest;
 mod single_instance;
 mod stopper;
+mod switch_cmd;
+mod switch_parts;
 mod tray;
 mod vault_file;
 
@@ -44,6 +46,7 @@ fn main() {
         Ok(cli::Command::VaultSelftest) => std::process::exit(selftest::run()),
         Ok(cli::Command::ListAccounts) => std::process::exit(save_cmd::list_accounts()),
         Ok(cli::Command::SaveActive(name)) => std::process::exit(save_cmd::save_active(&name)),
+        Ok(cli::Command::Switch(name, game)) => std::process::exit(switch_cmd::switch(&name, game)),
         Err(_) => {
             eprintln!("{}", cli::USAGE);
             std::process::exit(2);
