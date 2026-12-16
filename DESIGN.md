@@ -92,23 +92,28 @@ If "Animation effects" is off in Windows, only the progress text changes.
 | Message | Question, wait, problem. The main action is at the left |
 | Account menu | "Rename", "Remove" |
 
+The account menu is 152 wide. It opens below its row. When there is no space, it opens above the row. The button "..." of a row shows under the pointer and with the keyboard focus.
+
 The icons come from Lucide (ISC licence): plus, more, check, alert, pencil, trash, spinner, close.
 
 The game icons come from the files that Riot puts on the PC. No artwork of Riot is in the repo or in the app. If a file is missing, the button shows `LoL` or `VAL`.
 
-A control comes with its issue: "Add account", the account menu and "Remove" with #13, the LoL settings row with #14, "Sign in" for a dead session with #15, "Start with Windows" with #16. Until then, the popup does not show it.
+A control comes with its issue: the LoL settings row with #14, "Sign in" for a dead session with #15, "Start with Windows" with #16. Until then, the popup does not show it.
 
 ## 7. The popup
 
 - A click or a double click on the tray icon opens the popup and keeps it open.
 - The popup opens above the tray icon, with a space of 8.
 - At rest, a click in another place closes the popup.
-- During a switch, a save or a message, a loss of the focus does not close the popup. The Windows Hello dialog takes the focus.
-- The close button, Esc and a click on the tray icon always close the popup.
+- During a switch, a form, a change of the list or a message, a loss of the focus does not close the popup. The Windows Hello dialog takes the focus.
+- The close button and a click on the tray icon always close the popup.
+- Esc closes the account menu, or ends a rename. In all other cases it closes the popup.
+- A loss of the focus ends a rename, and the name does not change.
 - A close during a switch does not stop the switch. The tray icon shows "busy", and its tooltip shows the step. A click on the icon opens the popup again.
-- In a question, a close is the same as "Cancel".
+- In a question or a form, a close is the same as "Cancel".
 - After a good result, the popup closes after two seconds.
-- The arrow keys move the focus. Enter starts the switch.
+- The arrow keys move the focus. Enter starts the switch. In a text field, Enter saves.
+- The account menu opens with the button "..." or with a right click on the row. A click in another place closes only the menu.
 - The list shows a maximum of eight rows, then it scrolls. A long name is cut.
 
 The order from top to bottom: the header, the account rows, the LoL settings row, the footer.
@@ -127,7 +132,17 @@ Before the first step, the footer shows `Bladesurge checks Riot Client`.
 4. `Riot Client signs in`
 5. The result: `<game> is ready. Press Play.`
 
-A save uses the same footer. The first account needs two gestures: `Use your Windows Hello gesture (1 of 2)`. The result is `<account> is saved`.
+### The steps of a change of the list
+
+A save uses the same footer:
+
+1. `Riot Client closes`
+2. `Bladesurge reads the session`
+3. `Use your Windows Hello gesture`. The first account needs two gestures: `Use your Windows Hello gesture (1 of 2)`
+4. `Bladesurge saves the vault`
+5. The result: `<account> is saved`. If the account was in the vault, its name stays, and the result is `<account> has a new session`.
+
+A rename and a remove show only `Use your Windows Hello gesture` and `Bladesurge saves the vault`, with no step segments. After that, the list shows the new state.
 
 ### Questions before the switch
 
@@ -137,7 +152,7 @@ A wait shows `Bladesurge waits` and the time that is left.
 |---|---|---|
 | A game is open | Close the game. The switch continues after that. | Cancel |
 | A champion select or a match is open | Close it and switch? The active account can get a penalty. | Close and switch, Cancel |
-| The active account is not saved | A switch now loses its session. Add the account first. | Add account (#13), Close |
+| The active account is not saved | A switch now loses its session. Add the account first. | Add account, Close |
 | The active account does not stay signed in | "Stay signed in" is off in Riot Client. The switch does not save this session. | Switch, Cancel |
 | Riot Client asks for a sign-in | The switch removes the session in its file and does not save it. | Switch, Cancel |
 
@@ -179,8 +194,14 @@ After a cancel, the account row shows `Dead session` and the button `Sign in`.
 | Add account | Riot Client closes for the save. Windows Hello asks for your gesture. | Save account, Cancel |
 | Add account: help of the name | The name is not encrypted. Do not use a secret. | |
 | Add account: name in use | Another account has this name. Use a different name. | "Save account" is off |
+| Rename, in the row | The text field and the button. For a name in use, the footer shows `Another account has this name.` | Save |
 | No account is signed in | Sign in to Riot Client with "Stay signed in". Then try again. | Try again, Cancel |
 | The League of Legends client is open | Close it. Then try again. | Try again, Cancel |
+| A game is open | Close the game. Then try again. | Try again, Cancel |
+| The account does not stay signed in | Sign out of Riot Client. Then sign in with "Stay signed in", and try again. | Try again, Cancel |
+| The unlock was cancelled, at a save | Nothing is saved, and Riot Client is closed. Start Riot Client. It signs in again. Then add the account. | Close |
+| The unlock was cancelled, at a rename or a remove | Nothing changed. | Try again, Close |
+| The account is not saved, The name did not change, The account is not removed | The text of the core, for each other problem | Close, and "Try again" when it can help |
 | Remove `<account>`? | This erases the saved session. The Riot account does not change. Windows Hello asks for your gesture. | Remove, Cancel |
 
 ### LoL settings
@@ -193,5 +214,5 @@ After a cancel, the account row shows `Dead session` and the button `Sign in`.
 - The taskbar can change its colour while the app runs. The icon follows it.
 - Busy: one blade is dim.
 - Attention: a red dot. A session is dead, a switch has a problem, or a switch waits for Onar.
-- "Quit" is off while the session files change.
+- "Quit" is off while the session files or the vault change.
 - The menu of a right click has `Open Bladesurge`, `Start with Windows` with a check mark, and `Quit`. Windows draws the menu.
