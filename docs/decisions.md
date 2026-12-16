@@ -113,6 +113,18 @@ All decisions, with the date, the reason and the issue. **Default** means that C
 | The plan of #10 | Approved (gate 1) | Onar read the short form of the plan. |
 | The merge of the PR of #9 | Onar runs the save with the real Riot Client. If it passes, Claude merges the PR | Onar gave this instruction for this PR. The rule that Onar merges all other PRs stays. |
 
+## Onar decided (2026-12-07 and 2026-12-16, the plan of #10)
+
+| Topic | Decision | Reason |
+|---|---|---|
+| The unlock in a switch (#10) | The unlock comes before the close of Riot Client. The save of #9 keeps its order | The PUUID is only in the encrypted part of the vault. A cancel, or an active account that is not in the vault, then closes nothing. The sessions stay in memory some seconds longer. |
+| The forced stop (#10) | If a client process still runs after the clean close and the wait, the app stops it by force. It never stops Vanguard and never stops a game | Without it, one process that hangs stops each switch. |
+| An open game (#10) | Onar closes the game by hand. The app waits a maximum of 3 minutes, then it stops the switch. This replaces the question of #6 for a game. The question stays for the LoL client | An app that closes a game can cost a match. |
+| The first real switch (#10) | A command runs it: `--switch "<name>" lol` or `val`. Only Onar runs it | The popup has no accounts before #12. The command closes Riot Client and changes the account. |
+| A dead session (#10) | The app tells Onar and stops. Riot Client stays at the sign-in | The full flow is #15. |
+| The active account is not in the vault (#10) | The switch stops. It does not add accounts | The app must not lose a session, and a new account needs a name. |
+| "Stay signed in" is off (#10) | The app asks. If Onar continues, the switch does not save the active account | The session file holds nothing to save. |
+
 ## Defaults (2026-12-06)
 
 | Topic | Default | Reason |

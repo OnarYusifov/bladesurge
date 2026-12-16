@@ -184,7 +184,7 @@ All process names, phase names and times are data (rule 10 of #1).
 - Bladesurge keeps the PUUID with each saved account. After a restore it compares the PUUID of the API with the PUUID of the selected account. If they are different, it tells Onar.
 - The PUUID is personal data. It stays in the encrypted part of the vault. It does not go to a log, the repo or an issue.
 - The index of the vault holds, in plain text, only the name that Onar gives to the account (the decision of #8). Bladesurge does not read the Riot ID from the API.
-- While Riot Client does not run: Bladesurge keeps the identifier of the account that it restored last [S2].
+- While Riot Client does not run: the claim `sub` of the `id_token` in the session file gives the PUUID. If the file holds a session but names no account, the switch stops.
 
 ## 12. The sequences
 
@@ -197,7 +197,7 @@ All process names, phase names and times are data (rule 10 of #1).
 5. Read the files of section 2. Then ask for the unlock. The unlock comes last.
 6. Encrypt the files into the vault record of the account. A record with the same PUUID is replaced.
 
-This is the sequence of the save command of #9. It has no question and no forced stop: with a game or the LoL client open, it stops. The switch of #10 adds the question of section 8 and the forced stop.
+This is the sequence of the save command of #9. It has no question and no forced stop: with a game or the LoL client open, it stops. The switch has the question of section 8 and the forced stop.
 
 **Restore** (an account comes out of the vault):
 
@@ -207,7 +207,18 @@ This is the sequence of the save command of #9. It has no question and no forced
 4. Remove the live files of section 2. Write the files of the record.
 5. Erase the decrypted data from memory.
 
-**Switch** = one unlock, then: save the outgoing account, restore the selected account, start the game (section 9), then examine the result (section 10). If a step fails, do the rollback and tell Onar.
+**Switch** (the order of #10, one unlock):
+
+1. Find the selected account in the index of the vault. This needs no unlock.
+2. Wait until no game runs. Ask the question of section 8. Read the identity of the active account (section 11).
+3. Ask for the unlock. Examine the record of the selected account. Make sure that the active account is in the vault. If not, stop. Nothing is closed at this time.
+4. Examine the processes and the phase again. Then close the clients (section 8).
+5. Read the live files. If they hold a session of the active account, replace its record. Write the vault.
+6. Restore the selected account. If a write fails, do the rollback and tell Onar.
+7. Erase the key and the session data. Start Riot Client for the game (section 9).
+8. Examine the result (section 10).
+
+The vault write comes before the first change of a live file. Thus the session of the active account is always in the vault or in the session file.
 
 A file of a process that just stopped can stay locked for a moment. Try a file operation a small number of times before an error [S2].
 
