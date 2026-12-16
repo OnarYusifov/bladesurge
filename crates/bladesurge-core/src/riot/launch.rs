@@ -49,6 +49,10 @@ impl std::error::Error for StartError {}
 
 /// The start of Riot Client. The app implements it.
 pub trait ClientStarter {
+    /// Make sure that the program can start: find its path. Start nothing.
+    /// The switch calls this before the first change.
+    fn check(&self) -> Result<(), StartError>;
+
     /// Start Riot Client for the game with the given launch arguments. The
     /// app finds the path of the program. It must not wait for the exit.
     fn start(&self, game: Game, args: &[String]) -> Result<(), StartError>;

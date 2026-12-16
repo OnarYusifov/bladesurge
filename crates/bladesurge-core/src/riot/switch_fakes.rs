@@ -75,6 +75,9 @@ pub(crate) struct Sim {
 
     // Riot Client.
     pub(crate) state: Cell<SessionState>,
+    /// The states for the first looks before the start. The last one repeats.
+    /// If the list is empty, `state` is the answer.
+    pub(crate) state_script: RefCell<VecDeque<SessionState>>,
     pub(crate) puuid: RefCell<String>,
     pub(crate) quits: Cell<u32>,
     pub(crate) quit_stops_client: Cell<bool>,
@@ -86,6 +89,8 @@ pub(crate) struct Sim {
     started: Cell<bool>,
     pub(crate) started_with: RefCell<Vec<(Game, Vec<String>)>>,
     pub(crate) start_error: Cell<Option<StartError>>,
+    /// The check of the start fails.
+    pub(crate) check_error: Cell<Option<StartError>>,
 
     // The LoL client.
     pub(crate) phase: RefCell<Result<String, PhaseError>>,
@@ -99,6 +104,7 @@ pub(crate) struct Sim {
     pub(crate) asked: RefCell<Vec<Question>>,
     pub(crate) match_answer: Cell<bool>,
     pub(crate) not_kept_answer: Cell<bool>,
+    pub(crate) dead_answer: Cell<bool>,
     pub(crate) wait_lefts: RefCell<Vec<Duration>>,
     pub(crate) cancel_wait_at: Cell<Option<u32>>,
     /// The game processes go away at this call of the wait.
@@ -142,6 +148,7 @@ impl Sim {
                 kind: SessionKind::Authenticated,
                 persist_login: true,
             }),
+            state_script: RefCell::new(VecDeque::new()),
             puuid: RefCell::new(puuid.to_owned()),
             quits: Cell::new(0),
             quit_stops_client: Cell::new(true),
@@ -155,6 +162,7 @@ impl Sim {
             started: Cell::new(false),
             started_with: RefCell::new(Vec::new()),
             start_error: Cell::new(None),
+            check_error: Cell::new(None),
             phase: RefCell::new(Ok("None".to_owned())),
             phase_calls: Cell::new(0),
             stops: RefCell::new(Vec::new()),
@@ -162,6 +170,7 @@ impl Sim {
             asked: RefCell::new(Vec::new()),
             match_answer: Cell::new(true),
             not_kept_answer: Cell::new(true),
+            dead_answer: Cell::new(true),
             wait_lefts: RefCell::new(Vec::new()),
             cancel_wait_at: Cell::new(None),
             game_leaves_at: Cell::new(None),
@@ -401,7 +410,11 @@ impl RiotClientApi for SimApi<'_> {
                 persist_login: true,
             });
         }
-        Ok(sim.state.get())
+        let mut script = sim.state_script.borrow_mut();
+        if script.len() > 1 {
+            return Ok(script.pop_front().unwrap_or_else(|| sim.state.get()));
+        }
+        Ok(script.front().copied().unwrap_or_else(|| sim.state.get()))
     }
 
     fn active_puuid(&self) -> Result<Puuid, ApiError> {
@@ -469,6 +482,14 @@ impl ProcessStopper for Sim {
 }
 
 impl ClientStarter for Sim {
+    fn check(&self) -> Result<(), StartError> {
+        self.event("check-start");
+        match self.check_error.get() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
     fn start(&self, game: Game, args: &[String]) -> Result<(), StartError> {
         self.event("start");
         if let Some(error) = self.start_error.get() {
@@ -500,6 +521,7 @@ impl SwitchPrompts for Sim {
         match question {
             Question::MatchOpen => self.match_answer.get(),
             Question::SessionNotKept => self.not_kept_answer.get(),
+            Question::SessionDead => self.dead_answer.get(),
         }
     }
 }
