@@ -11,6 +11,8 @@ workspace = true
 [dependencies]
 # AES-256-GCM. The `zeroize` feature erases the key schedule on drop.
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "zeroize"] }
+# The middle part of the `id_token` in the session file is base64.
+base64 = "0.23"
 getrandom = "0.4"
 hkdf = "0.13"
 # `hkdf` uses `hmac`. The `zeroize` feature erases the HMAC state on drop.
@@ -18,5 +20,7 @@ hmac = { version = "0.13", default-features = false, features = ["zeroize"] }
 # The postcard encoding of the index and of the records.
 postcard = { version = "1", default-features = false }
 serde = { version = "1", features = ["derive"] }
+# The claims in the `id_token` are JSON.
+serde_json = "1"
 sha2 = { version = "0.11", features = ["zeroize"] }
 zeroize = { version = "1", features = ["derive"] }

@@ -537,11 +537,13 @@ name = "bladesurge-core"
 version = "0.0.0"
 dependencies = [
  "aes-gcm",
+ "base64",
  "getrandom 0.4.3",
  "hkdf 0.13.0",
  "hmac 0.13.0",
  "postcard",
  "serde",
+ "serde_json",
  "sha2 0.11.3",
  "zeroize",
 ]

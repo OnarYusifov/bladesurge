@@ -1,11 +1,16 @@
 //! The session files of Riot Client.
 //!
 //! This module knows which files a save holds, how a record path looks, how
-//! to read the files with the limits, and how to see that a session file holds
-//! a session. The file access goes through [`SessionFileSource`].
+//! to read the files with the limits, how to see that a session file holds a
+//! session, and whose session it is. The file access goes through
+//! [`SessionFileSource`].
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde::Deserialize;
 use zeroize::Zeroizing;
 
+use super::api::Puuid;
 use super::config::RiotConfig;
 use super::process::Clock;
 use crate::vault::SessionFile;
@@ -278,6 +283,65 @@ pub fn holds_session(bytes: &[u8]) -> bool {
     lines.iter().any(|line| is_refresh_token_line(line)) || ssid_entry_has_value(&lines)
 }
 
+/// The account of the session in a session file, compared with one account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionOwner {
+    /// The session is of this account.
+    Same,
+    /// The session is of a different account.
+    Different,
+    /// The file does not tell whose session it is.
+    Unknown,
+}
+
+/// Tell if the session in a session file is of the account `puuid`.
+///
+/// The function reads the claim `sub` of each `id_token` in the file. It
+/// reads no other claim and gives no value. The decoded bytes are erased on
+/// drop. The function does not examine the signature: Riot Client wrote the
+/// file, and the answer only prevents a save below a wrong account.
+pub fn session_owner(bytes: &[u8], puuid: &Puuid) -> SessionOwner {
+    let mut owner = SessionOwner::Unknown;
+    for line in bytes.split(|byte| *byte == b'\n') {
+        let Some(value) = trim_start(line).strip_prefix(b"id_token:") else {
+            continue;
+        };
+        if !is_real_value(value) {
+            continue;
+        }
+        match token_is_of(unquote(trim(value)), puuid) {
+            Some(true) => owner = SessionOwner::Same,
+            Some(false) => return SessionOwner::Different,
+            None => return SessionOwner::Unknown,
+        }
+    }
+    owner
+}
+
+/// The one claim that the app reads. The text stays in the decoded buffer.
+#[derive(Deserialize)]
+struct SubjectClaim<'a> {
+    #[serde(borrow)]
+    sub: &'a str,
+}
+
+/// Compare the claim `sub` of a token with a PUUID. A token with a wrong form
+/// gives `None`.
+fn token_is_of(token: &[u8], puuid: &Puuid) -> Option<bool> {
+    let mut parts = token.split(|byte| *byte == b'.');
+    let (_header, claims, _signature) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let mut decoded = Zeroizing::new(vec![0; base64::decoded_len_estimate(claims.len())]);
+    let length = URL_SAFE_NO_PAD.decode_slice(claims, &mut decoded).ok()?;
+    let claim: SubjectClaim<'_> = serde_json::from_slice(&decoded[..length]).ok()?;
+    if claim.sub.is_empty() {
+        return None;
+    }
+    Some(claim.sub.eq_ignore_ascii_case(puuid.expose()))
+}
+
 fn is_refresh_token_line(line: &[u8]) -> bool {
     trim_start(line)
         .strip_prefix(b"refresh_token:")
@@ -423,6 +487,59 @@ mod tests {
     fn a_refresh_token_is_a_session() {
         assert!(holds_session(WITH_REFRESH.as_bytes()));
         assert!(holds_session(b"    refresh_token: abc\r\n"));
+    }
+
+    const PUUID: &str = "00000000-0000-4000-8000-000000000000";
+
+    fn owner(text: &str) -> SessionOwner {
+        session_owner(text.as_bytes(), &Puuid::parse(PUUID).expect("puuid"))
+    }
+
+    fn token(claims: &str) -> String {
+        format!("synthetic.{}.synthetic", URL_SAFE_NO_PAD.encode(claims))
+    }
+
+    #[test]
+    fn the_owner_comes_from_the_subject_of_the_token() {
+        let same = token(&format!(r#"{{"exp":1,"sub":"{PUUID}","x":{{"y":[1]}}}}"#));
+        let other = token(r#"{"sub":"00000000-0000-4000-8000-000000000001"}"#);
+        for line in [
+            format!("      id_token: \"{same}\"\r\n"),
+            format!("id_token: '{same}'\n"),
+            format!("id_token: {same}"),
+            format!("id_token: \"\"\nid_token: {same}\n"),
+        ] {
+            assert_eq!(owner(&line), SessionOwner::Same);
+        }
+        assert_eq!(
+            owner(&format!("id_token: \"{other}\"\n")),
+            SessionOwner::Different
+        );
+        // Two sessions in one file: one different account is enough.
+        assert_eq!(
+            owner(&format!("id_token: {same}\nid_token: {other}\n")),
+            SessionOwner::Different
+        );
+    }
+
+    #[test]
+    fn a_file_without_a_readable_token_has_an_unknown_owner() {
+        let same = token(&format!(r#"{{"sub":"{PUUID}"}}"#));
+        for text in [
+            String::new(),
+            "refresh_token: \"x\"\n".to_owned(),
+            "id_token: \"\"\n".to_owned(),
+            "id_token: synthetic\n".to_owned(),
+            "id_token: a.***.c\n".to_owned(),
+            format!("id_token: {same}.more\n"),
+            format!("id_token: {}\n", token("not json")),
+            format!("id_token: {}\n", token(r#"{"aud":"x"}"#)),
+            format!("id_token: {}\n", token(r#"{"sub":""}"#)),
+            format!("id_token: {}\n", token(r#"{"sub":1}"#)),
+            format!("other_id_token: {same}\n"),
+        ] {
+            assert_eq!(owner(&text), SessionOwner::Unknown);
+        }
     }
 
     #[test]

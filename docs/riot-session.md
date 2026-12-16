@@ -55,6 +55,9 @@ A rule for the code: a function that examines the session file gives only a yes 
 - Without "Stay signed in", the tokens stay in memory only. They do not survive a restart of Riot Client [S1].
 - The local API tells the state: `GET /rso-auth/v1/session` gives `persistLogin` [S1] [S2].
 - A sign-in with Google can give `persistLogin: false` although the file holds a `psl` refresh token. One tool then trusts the file [S1].
+- On 2026-12-16 this occurred on the PC. Onar selected "Stay signed in", and the file held a refresh token, but the save read `persistLogin: false` [PC].
+- If `persistLogin` is false, the session file decides. It must hold a session, and the claim `sub` of its `id_token` must be the PUUID of the active account.
+- The comparison is necessary. The file can hold an old session of a different account.
 - Bladesurge tells Onar to select "Stay signed in" when it finds a sign-in that is not kept.
 
 ## 5. The device cookie
@@ -178,10 +181,10 @@ All process names, phase names and times are data (rule 10 of #1).
 
 **Save** (the active account goes into the vault):
 
-1. Make sure that the vault index is readable, that no game and no LoL client runs, and that Riot Client is signed in with "Stay signed in".
-2. Read the identity of the active account from the local API.
+1. Make sure that the vault index is readable, that no game and no LoL client runs, and that Riot Client is signed in.
+2. Read the identity of the active account from the local API. Make sure that the sign-in is kept (section 4).
 3. Examine the processes again. Then close Riot Client cleanly and wait (section 8).
-4. Make sure that the session file holds a session (section 3). If not, tell Onar to sign in with "Stay signed in".
+4. Make sure that the session file holds a session (section 3). If not, tell Onar to sign in with "Stay signed in". If the `id_token` names a different account, stop.
 5. Read the files of section 2. Then ask for the unlock. The unlock comes last.
 6. Encrypt the files into the vault record of the account. A record with the same PUUID is replaced.
 
