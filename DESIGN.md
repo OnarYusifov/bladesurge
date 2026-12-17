@@ -2,6 +2,12 @@
 
 This file is the visual design of the tray popup and the tray icon. Onar selected it on 2026-12-16 (#11). The words come from `docs/glossary.md`.
 
+The distribution interview of 2026-12-17 adds approved behavior that these screens do not yet show.
+See [the distribution plan](docs/distribution-plan.md) and [the Figma audit](docs/figma-distribution-audit.md).
+Issue #31 updates the drawings and this file before the new UI implementation.
+In particular, recovery now saves immediately, asks for Hello before the close, and reopens Riot Client.
+Settings stay inside the popup. There is no separate settings window.
+
 The drawings are in the [Figma file](https://www.figma.com/design/iWBw2WiiyEH4l4ctpraV0t/) of Onar: the pages Screens, Components and Foundations. The file holds artwork of Riot, so it stays private. If this file and Figma are different, ask Onar.
 
 ## 1. The idea

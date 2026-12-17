@@ -2,6 +2,10 @@
 
 This doc is the result of the research issue #3 (2026-12-06). It tells how Riot Client keeps a session, and how Bladesurge saves and restores it.
 
+The distribution interview adds immediate recovery saving and optional automatic capture. These features are not implemented yet.
+See [the distribution plan](distribution-plan.md), sections 7 and 8, and issues #15 and #33.
+Those operations require Windows Hello before the close and reopen Riot Client after the save.
+
 Each fact has a mark:
 
 - **[PC]** The fact was examined on the PC of Onar. Only key names, file names and versions were read. No value of the session file was read.
