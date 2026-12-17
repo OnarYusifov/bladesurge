@@ -1,0 +1,17 @@
+[workspace]
+
+[package]
+name = "distribution-proof"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+self_update = { version = "=1.4.0", default-features = false, features = ["ureq", "native-tls", "signatures", "archive-zip"] }
+zipsign-api = { version = "=0.3.0", default-features = false, features = ["sign-zip"] }
+zip = { version = "=9.9.0", default-features = false }
+tempfile = "=3.27.0"
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
+
+[profile.dev]
+debug = 0
