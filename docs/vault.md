@@ -2,6 +2,10 @@
 
 This document gives the design of the encrypted vault and of the key that opens it. It is the result of the research #5. The spike is in `spikes/hello-key/` on the branch `docs/5-vault-key`. That branch is not merged.
 
+For distribution, Windows Hello remains required. The fallback in section 9 is historical research, not a planned feature.
+Issue #34 adds a confirmed reset flow. It must preserve the old vault until confirmation and safe replacement.
+See [the distribution plan](distribution-plan.md), sections 6 and 10, for the current operation and reset requirements.
+
 The status of each fact is one of these:
 
 - **Source**: a link to a document or to source code.

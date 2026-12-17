@@ -4,7 +4,7 @@ Use one word for one meaning. Use these words in the docs, the issues, the code 
 
 | Word | Meaning |
 |---|---|
-| account | One Riot account of Onar. The app shows it with a name that Onar gives. |
+| account | One Riot account of a user. The app shows a name that the user gives or that auto capture generates. |
 | active account | The account that is signed in to Riot Client now. |
 | session | The data that Riot Client keeps to stay signed in to an account without the password. |
 | session file | The file in which Riot Client keeps the session: `RiotGamesPrivateSettings.yaml`. |

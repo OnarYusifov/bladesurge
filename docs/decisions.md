@@ -2,6 +2,46 @@
 
 All decisions, with the date, the reason and the issue. **Default** means that Claude selected the value, because a spec needs a value. Onar can change each default.
 
+## Onar decided (2026-12-17, the distribution interview)
+
+These decisions replace older entries where they differ. They describe the target, not completed implementation.
+The full interview, issue order and acceptance criteria are in [the distribution plan](distribution-plan.md), issue #30.
+The drawings still need the changes in #31.
+
+| Topic | Decision | Reason and issue |
+|---|---|---|
+| First users | A small group of friends first; Windows 11 x64 | Prove the app on other PCs before wider distribution. #27, #40 |
+| Installation | An NSIS installer for the current Windows user | No administrator rights or developer tools. #35, #36 |
+| Source and downloads | Keep source private. Use a public releases-only repository | Friends need downloads without source access. #39 |
+| Publisher signing | No paid Windows publisher signing for the friends release | Keep this release free. Test Windows warnings. #36, #40 |
+| Recovery | Save immediately and reopen Riot Client. Explain the restart | Protect the renewed session before a later manual account change. #15 |
+| Unlock order | Windows Hello before the close for capture and recovery | Cancellation then leaves the client open. Bound and erase the key. #15, #33 |
+| Automatic capture | Off by default. When enabled, show a restart notice and a defer action | Automatic saving stays optional and visible. #33 |
+| Capture trigger | Capture when enabled, then after observed manual sign-ins. Do not capture on each app start | Avoid repeated client restarts. #33 |
+| Capture names | Generate Account 1, Account 2 and later unused names. Keep existing labels | No name entry is required during capture. #33 |
+| Play during capture | Defer while a game or the LoL client is open | Do not interrupt play. #33 |
+| Settings UI | Settings inside the popup; no separate window | Keep the compact design. #31, #32 |
+| First run | A short checklist for Riot, Hello and optional preferences | Explain requirements before the first account operation. #32 |
+| LoL protection | Opt-in using the user's current settings | Do not silently change a friend's settings policy. #14 |
+| Temporary LoL unlock | Relock on League exit, normal app quit and the first start after a crash | No watcher is promised while Bladesurge is stopped. #14 |
+| Startup | Off by default; current-user registry entry | The user selects startup behavior. #16 |
+| App updates | Automatic check, download and install; on by default, with an off setting and manual check | Keep friends' apps current with user control. #37 |
+| Update timing | Wait until no game, LoL client or account operation is active | Updates restart Bladesurge only. #37 |
+| Update authenticity | Use self_update with signed archives. Prove the implementation first | No custom cryptography or checksum-only trust. #35, #37 |
+| Update failure | Retain and restore the previous app after a failed startup check, when formats remain compatible | Preserve a working app without restoring stale sessions. #37 |
+| Versions | One channel. Start at 0.1.0; use patches for fixes and minor versions for features | Keep the first release process simple. #39 |
+| Version 1.0.0 | Require complete acceptance and friends' testing | A version number must reflect tested behavior. #40 |
+| Signing key | Onar holds the key and an encrypted offline backup. Sign locally and document rotation | Agents never read the production key. #39 |
+| Vault recovery | Explain failure and require confirmation before reset. Preserve the old vault until confirmation | No automatic loss of saved accounts. #34 |
+| Vault fallback | Windows Hello remains required. No backup/export feature or app password | Keep the approved vault model. #34 |
+| Uninstall | Ask whether to keep or remove local data. Select Keep by default | A reinstall can retain the accounts. #36 |
+| Local diagnostics | Bounded local error logs and inspectable export | Help users report faults without session files. #38 |
+| Remote diagnostics | Optional hosted GlitchTip, free plan only; off by default | Onar selected an alternative to Sentry's hosted service. #38 |
+| Report content | Limited events only; no dumps, account details or session data | Reports must not expose secrets. Verify the actual payload. #38 |
+| Delivery | Local checks, one PR per issue, Onar merges and publishes. No CI | Preserve the working agreement. #1, #39 |
+
+The exact capture edge cases, new layouts, report allowlist and update-helper design still need the reviews listed in the plan.
+
 ## Onar decided (2026-12-06, the first brief)
 
 | Topic | Decision | Reason |

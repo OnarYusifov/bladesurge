@@ -15,17 +15,18 @@ Bladesurge is a small tray app for Windows. It switches the Riot account in Riot
 
 | Topic | Decision | Issue |
 |---|---|---|
-| Users | Only Onar, on one PC. A release for other persons can come later | #1 |
+| Users | First distribute to friends on Windows 11 x64. Keep the source private | #27, #30 |
 | Stack | Rust with GPUI. The tray icon comes from the `tray-icon` crate. The spike of #4 proved that they work together | #4 |
 | Sign-in | The app restores a saved session. It never stores and never types a password | #3 |
 | Vault | The sessions are encrypted with AES-256-GCM. Only a Windows Hello gesture gives the key (`KeyCredentialManager`). The design is in `docs/vault.md` | #5 |
 | Tray flow | Each account row has a LoL button and a VAL button. One click, one unlock, then Riot Client opens at the game. Onar presses Play | #1, #10 |
 | Game open at a switch | The app asks before it closes a game, only when a match or a champion select can be in progress | #6 |
 | Local API | The app uses the local API of Riot Client for a clean close, the identity of the account and the result of a restore | #3 |
-| Dead session | Onar signs in by hand. The app saves the new session over the old one | #1 |
+| Dead session | Sign in by hand. Unlock before the close, save immediately and reopen Riot Client. Explain the restart | #15, #30 |
 | LoL settings | One shared set of the settings files stays read-only. A toggle in the tray unlocks it, until League of Legends closes | #14 |
 | Design | Minimal and clean. No eyebrow text. Dark only, a dense monochrome command panel, game icons on the buttons | #11 |
 | Delivery | One PR for each issue, rebase merge only. No CI | #1 |
+| Distribution plan | The approved choices and the remaining work are in `docs/distribution-plan.md`. The next-model entry is `docs/next-model-handoff.md` | #30 |
 
 ## When to stop and when to choose
 
@@ -82,6 +83,9 @@ This is a short copy of the rules in #1.
 | `docs/vault.md` | The vault key from Windows Hello, the cipher, the file format, the fallback and the threat model |
 | `docs/architecture.md` | The two crates, the modules of the app, and the rule for the core |
 | `DESIGN.md` | The visual design, the components, the behaviour of the popup and the UI text |
+| `docs/distribution-plan.md` | The distribution interview, dependencies, proposed policies and release acceptance tests |
+| `docs/figma-distribution-audit.md` | The inspected Figma nodes, existing components and missing screens |
+| `docs/next-model-handoff.md` | The next task, approval gates and implementation entry points |
 | `.claude/agents/` | The Claude agent roles: lead, worker, reviewer, Explore, test-runner. The workflow is in `CLAUDE.md` |
 
 ## How to write STE

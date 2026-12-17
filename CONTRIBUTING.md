@@ -54,6 +54,7 @@ The labels are data in [`.github/labels.yml`](.github/labels.yml). To change a l
 | M1 Switch core | The vault, the save of a session, and one full switch that starts a game |
 | M2 Tray app | The visual design, the tray popup, the account management, the lock of the LoL settings |
 | M3 Daily use | The dead session flow, the start with Windows, the error states |
+| M4 Distribution | The complete app, installer, signed updates, diagnostics and acceptance on a second PC |
 
 The milestones have no due dates.
 

@@ -8,4 +8,10 @@ A small tray app for Windows that switches the Riot account in Riot Client. Sele
 - The decisions: [`docs/decisions.md`](docs/decisions.md).
 - The words: [`docs/glossary.md`](docs/glossary.md).
 
-The switch works as a command. The tray popup has no accounts yet. It comes in the milestone M2.
+The tray popup can switch, add, rename and remove accounts. The vault uses Windows Hello.
+
+The app is not ready for distribution yet. Recovery, automatic capture, settings protection, startup, installation and updates remain planned work.
+
+- The complete plan: [Distribution plan](docs/distribution-plan.md).
+- The design review: [Figma audit](docs/figma-distribution-audit.md).
+- The next model: [Handoff](docs/next-model-handoff.md).
