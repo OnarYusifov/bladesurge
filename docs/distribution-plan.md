@@ -9,8 +9,8 @@ Code inspected: `main` at `9b51280`.
 
 This document plans the complete application. It does not claim that the remaining features work.
 Onar approved the product choices in the interview below.
-The implementation sequence, proposed edge-case policies and new drawings still need his review.
-The next model starts with that review, then the design work and the distribution proof.
+Onar approved the sequence and the policies in section 15 on 2026-12-18.
+The design work and the distribution proof come first. The new drawings need his review.
 
 The rules in issue #1 still apply. Onar merges PRs and publishes releases.
 No agent may read a real session value or a production signing key.
@@ -118,7 +118,8 @@ The final position of the Settings entry and the new screen layouts belong to #3
 
 Preferences use a versioned, bounded, atomically written file.
 Do not put a PUUID, Riot ID, account label, session value or vault key in it.
-An invalid preferences file must not enable capture, reports or destructive actions.
+Keep a damaged file for diagnosis. Restore the defaults and tell the user.
+Only automatic updates start on. Keep capture, reporting, startup and LoL protection off.
 Updates preserve existing values and the user's consent.
 Future formats must not be silently overwritten by an older app.
 
@@ -183,9 +184,9 @@ Suggested progress text after the close starts:
 > Restarting Riot Client
 > Bladesurge is saving your session. Riot Client will reopen when the save finishes.
 
-The current manual Add account flow closes before unlock and leaves the client closed.
-The approved timing change explicitly covers capture and recovery.
-Do not silently change manual Add account too. Review that consistency question in #31 and #15.
+Apply the same unlock order to Add account. Reopen Riot Client at the home screen after a manual save.
+If the save fails after a confirmed close, preserve the old vault and erase temporary data.
+Try a safe restart. Report the two results separately.
 
 ## 8. Automatic capture: #33
 
@@ -196,7 +197,9 @@ Observe subsequent manual sign-ins through the existing local API.
 Distinguish app-originated restart/switch activity from a manual sign-in.
 Do not mistake transient API failure or reconnect for a new manual sign-in.
 
-Show the approved restart notice and defer action before requesting Hello.
+Show Save now and Defer during a 10-second countdown before Windows Hello.
+Close or Esc during the countdown defers the save. After the write starts, closing only hides progress.
+After a defer, cancellation or interruption by play, offer Save session. Do not retry automatically for that sign-in.
 Use the same bounded transaction as recovery.
 Inside the unlocked vault, match the PUUID and keep an existing label.
 For a new account, allocate the next unused generated label, such as Account 1.
@@ -379,34 +382,35 @@ Create the releases-only repository and GlitchTip project during implementation,
 Onar supplies service consent and the production key outside the agent context.
 No paid service is necessary for the agreed first distribution.
 
-## 15. Design review and proposed details
+## 15. Design review and decisions
 
-The [Figma audit](figma-distribution-audit.md) lists the exact existing nodes and missing states.
-Reuse the current foundations and components.
-Onar has approved Settings inside the popup, but not its detailed layout.
-The design issue must show the new screens before their implementation.
+Onar reviewed all 13 proposals on 2026-12-18 and approved the full issue order.
+See [#42](https://github.com/OnarYusifov/bladesurge/issues/42) and the [decision log](decisions.md).
+These decisions replace earlier proposals in this plan.
+The new screens still need visual approval in #31.
 
-These are proposed policies for the final review, not additional recorded interview decisions:
+| Detail | Decision |
+|---|---|
+| Settings | Keep Add account on the left. Group the Lucide gear and Quit on the right, with the gear first. Use Back inside the popup. See #31. |
+| Capture notice | Outside play, show a 10-second countdown before Windows Hello. Offer Defer and Save now. See #31 and #33. |
+| Close the notice | Close or Esc during the countdown defers the save. After the save starts, closing the popup only hides progress. See #33. |
+| Manual retry | After Defer or a cancelled gesture, wait for Save session. Resume automatic capture on the next manual sign-in. See #33. |
+| Play prevents capture | If a game or the LoL client prevents capture, wait for Save session. Do not start another countdown for that sign-in. See #33. |
+| Reopen after capture | Open the Riot Client home screen after an ordinary capture. Keep the selected game for recovery. See #15 and #33. |
+| Add account | Ask for Windows Hello before closing Riot Client. After a successful save, reopen Riot Client at the home screen. See #15. |
+| Save failure | Keep the previous vault. Erase the temporary data. Try to reopen Riot Client safely after a confirmed close. Show both results separately. See #15. |
+| First start | Require a supported Windows version, Windows Hello, Riot Client and at least one supported game. Only optional choices can wait. See #32. |
+| Damaged preferences | Keep the damaged file for diagnosis. Restore the defaults automatically and tell the user. Only automatic updates start on. See #32. |
+| Uninstall | Keep the Bladesurge key with retained data. Remove only that key when the user confirms Remove data. See #34 and #36. |
+| Disable LoL protection | Restore only the read-only attributes that Bladesurge changed. Preserve the user's original settings. See #14. |
+| Shared LoL settings | Explain that all accounts share the files. Do not record a source account. Show a short warning about unsaved changes at lock. See #14 and #31. |
+| LoL files | Protect only `PersistedSettings.json` and `game.cfg`. Test both files across accounts. Leave `input.ini` alone. See #14. |
+| Failed update | Allow 30 seconds for startup without vault access or migration. Restore the previous compatible app automatically on failure. Tell the user. Block automatic retries of that version. See #35 and #37. |
 
-| Detail | Proposal | Review owner |
-|---|---|---|
-| Settings entry | Add an entry without removing account actions; show a back action within the same popup | #31 |
-| Restart notice | Use the popup outside play. Put Defer before the Hello request. Keep the notice readable before starting | #31, #33 |
-| Close during notice | Treat it as Defer before the transaction. A close after file changes start hides progress only | #31, #33 |
-| Deferred capture | Offer manual retry; do not repeat for the same observed sign-in after explicit defer or cancellation | #33 |
-| Automatic deferral for play | Retry only after the app observes a safe state and verifies the same sign-in again | #33 |
-| Ordinary capture reopen | Reopen Riot Client without selecting a game when no game was selected in Bladesurge | #15, #33 |
-| Manual Add account consistency | Decide whether it adopts the same unlock-before-close and reopen behavior | #31, #15 |
-| Failed save after close | Preserve the old vault, erase buffers, attempt a safe reopen, and show separate save/reopen results | #15 |
-| First-run skip | Allow deferring optional choices; keep unavailable account actions disabled with a reason | #31, #32 |
-| Invalid preferences | Keep the invalid file for diagnosis; use safe defaults without enabling unattended actions | #32 |
-| Uninstall key cleanup | Keep the app's key when data stays. Explicitly define safe app-key removal when data goes | #34, #36 |
-| LoL management disable | Restore attributes that the app changed; preserve attributes owned by the user | #14 |
-| Update startup check | No vault unlock or migration before confirmation. Bound the wait and retain the prior version | #35, #37 |
-
-Durations, limits, paths and labels are data. The implementation issue records simple numerical defaults and their reasons.
-New flows, trust changes and package substitutions return to Onar for a decision.
-The proof may expose a tool limitation. It cannot authorize weakening signature verification or rollback.
+Keep future file formats intact. Only a damaged preferences file triggers the default reset.
+Keep durations, limits, paths and labels in data.
+Ask Onar about new flows, trust changes and package substitutions.
+The proof cannot weaken signature verification or rollback.
 
 ## 16. Acceptance matrix
 
@@ -418,7 +422,7 @@ People perform the real-account checks and report sanitized results.
 |---|---|---|
 | Build | Format, debug build, tests, lint, release build | Local command results tied to the release commit |
 | Clean install | Standard user; no developer tools; spaces/non-ASCII path; only one supported game installed | Second Windows 11 x64 PC |
-| Setup | Hello missing, Riot missing, retry, existing vault, all optional controls off initially | Synthetic UI plus manual PC check |
+| Setup | Require Windows 11 x64, Hello, Riot Client and one supported game. Test retry, existing vault and skipped options. Only automatic updates start on. | Synthetic UI plus manual PC check |
 | Accounts | Add two accounts, duplicate name, rename, remove, cancelled gesture | Core/UI tests and Onar's real test |
 | Switch | Both games, save outgoing account, cancel, open game, champion select, unknown phase | Fakes and Onar's real test |
 | Recovery | Dead session, wrong account, second factor, no persistent session, cancel, save/reopen | Fakes and one real dead-session test |
@@ -443,7 +447,7 @@ An unknown result is not a pass.
 
 ## 17. Release gates
 
-1. Onar reviews this plan and resolves the proposed policies in section 15.
+1. Onar approved the plan and section 15 on 2026-12-18. See #42.
 2. Onar approves the missing Figma layouts and text in #31.
 3. The distribution proof #35 passes without weakening the security requirements.
 4. Each feature PR passes its tests and Onar's review.

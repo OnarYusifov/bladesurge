@@ -1,5 +1,28 @@
 # Bladesurge: decisions
 
+## Distribution review (2026-12-18, #42)
+
+Onar approved the full issue order after the review of section 15 in #30.
+These decisions apply to the target app. Each feature still needs its tests.
+
+| Topic | Decision | Reason |
+|---|---|---|
+| Settings (#42) | Keep Add account on the left. Group the Lucide gear and Quit on the right, with the gear first. Use Back inside the popup. See #31. | Keep the account action separate from the app controls. |
+| Capture notice (#42) | Outside play, show a 10-second countdown before Windows Hello. Offer Defer and Save now. See #31 and #33. | Give the user time to defer without an extra click. |
+| Close the notice (#42) | Close or Esc during the countdown defers the save. After the save starts, closing the popup only hides progress. See #33. | Avoid a surprise prompt. A file write must finish safely. |
+| Manual retry (#42) | After Defer or a cancelled gesture, wait for Save session. Resume automatic capture on the next manual sign-in. See #33. | Respect a cancellation. |
+| Play prevents capture (#42) | If a game or the LoL client prevents capture, wait for Save session. Do not start another countdown for that sign-in. See #33. | Do not interrupt the user after a game. |
+| Reopen after capture (#42) | Open the Riot Client home screen after an ordinary capture. Keep the selected game for recovery. See #15 and #33. | Ordinary capture has no selected game. |
+| Add account (#42) | Ask for Windows Hello before closing Riot Client. After a successful save, reopen Riot Client at the home screen. See #15. | A cancelled unlock leaves Riot Client open. |
+| Save failure (#42) | Keep the previous vault. Erase the temporary data. Try to reopen Riot Client safely after a confirmed close. Show both results separately. See #15. | A failed save and a failed restart need different actions. |
+| First start (#42) | Require a supported Windows version, Windows Hello, Riot Client and at least one supported game. Only optional choices can wait. See #32. | Account actions need a working installation. |
+| Damaged preferences (#42) | Keep the damaged file for diagnosis. Restore the defaults automatically and tell the user. Only automatic updates start on. See #32. | The user can continue with known defaults. |
+| Uninstall (#42) | Keep the Bladesurge key with retained data. Remove only that key when the user confirms Remove data. See #34 and #36. | A retained vault needs its key. |
+| Disable LoL protection (#42) | Restore only the read-only attributes that Bladesurge changed. Preserve the user's original settings. See #14. | Some files were already read-only. |
+| Shared LoL settings (#42) | Explain that all accounts share the files. Do not record a source account. Show a short warning about unsaved changes at lock. See #14 and #31. | The signed-in account does not prove who changed a file. |
+| LoL files (#42) | Protect only `PersistedSettings.json` and `game.cfg`. Test both files across accounts. Leave `input.ini` alone. See #14. | Test the existing file set before changing another file. |
+| Failed update (#42) | Allow 30 seconds for startup without vault access or migration. Restore the previous compatible app automatically on failure. Tell the user. Block automatic retries of that version. See #35 and #37. | A failed start must leave a usable app and the latest data. |
+
 All decisions, with the date, the reason and the issue. **Default** means that Claude selected the value, because a spec needs a value. Onar can change each default.
 
 ## Onar decided (2026-12-17, the distribution interview)
