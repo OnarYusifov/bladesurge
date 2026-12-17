@@ -1,5 +1,8 @@
 # Bladesurge: decisions
 
+Each decision has a date, a reason and an issue number.
+Onar can change the defaults.
+
 ## Distribution review (2026-12-18, #42)
 
 Onar approved the full issue order after the review of section 15 in #30.
@@ -23,13 +26,11 @@ These decisions apply to the target app. Each feature still needs its tests.
 | LoL files (#42) | Protect only `PersistedSettings.json` and `game.cfg`. Test both files across accounts. Leave `input.ini` alone. See #14. | Test the existing file set before changing another file. |
 | Failed update (#42) | Allow 30 seconds for startup without vault access or migration. Restore the previous compatible app automatically on failure. Tell the user. Block automatic retries of that version. See #35 and #37. | A failed start must leave a usable app and the latest data. |
 
-All decisions, with the date, the reason and the issue. **Default** means that Claude selected the value, because a spec needs a value. Onar can change each default.
-
 ## Onar decided (2026-12-17, the distribution interview)
 
 These decisions replace older entries where they differ. They describe the target, not completed implementation.
 The full interview, issue order and acceptance criteria are in [the distribution plan](distribution-plan.md), issue #30.
-The drawings still need the changes in #31.
+See #31 for the new drawings and their review status.
 
 | Topic | Decision | Reason and issue |
 |---|---|---|

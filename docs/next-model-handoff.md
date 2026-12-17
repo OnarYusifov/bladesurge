@@ -1,5 +1,18 @@
 # Bladesurge: handoff after the distribution interview
 
+## Status after the review on 2026-12-18
+
+Onar approved the full issue order and the posted plans. See #42 for the section 15 decisions.
+The [private design review](https://github.com/OnarYusifov/bladesurge/issues/31#issuecomment-7824087046) has nine new groups.
+Check #31 for visual approval and the PR before starting #32. The proof in #35 is independent.
+Keep Add account on the left. Put the gear next to Quit on the right.
+The [audit](figma-distribution-audit.md) links each new frame. The design describes the target app.
+The current app still needs the implementation issues and the tests in #40.
+
+The original handoff below records the state at #30. The review above replaces its pending policy questions.
+
+## Original handoff from #30
+
 Read this file first after switching models.
 The user requested planning, not implementation, in this run.
 The current branch is `docs/30-distribution-plan`.
