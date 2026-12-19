@@ -38,7 +38,7 @@ The app holds the real code behind these traits. Tests of the core use fakes. Th
 | `theme.rs` | The colours, the sizes and the times of `DESIGN.md` |
 | `assets.rs` | The fonts and the icons of the app, and the game icons from the files of Riot on the PC |
 | `switch_task.rs` | The thread of a switch or of a change of the list, the events to the popup, the answers back, and the gate that stops a quit while the session files or the vault change |
-| `work.rs` | The add, the rename and the remove of an account with the real vault. It blocks, so it does not run on the UI thread |
+| `work.rs` | The add, the rename and the remove of an account with the real vault, the recovery of a dead session, and the check of Riot Client after a restart. It blocks, so it does not run on the UI thread |
 | `text_field.rs` | The text field for the name of an account. It follows the example `input.rs` of GPUI (Apache-2.0) |
 | `tray_mark.rs` | The drawing of the tray icon |
 | `windows_look.rs` | The colour of the taskbar, the animations, and the height of the popup window |
@@ -50,14 +50,14 @@ The app holds the real code behind these traits. Tests of the core use fakes. Th
 | `riot_files.rs` | The files of Riot Client and the lockfile. It is the real code behind the `SessionFileSource` and `LockfileSource` traits |
 | `riot_api.rs` | The local API of Riot Client with `ureq`. It is the real code behind the `ApiConnector` and `RiotClientApi` traits. It can send a request only to `127.0.0.1` |
 | `processes.rs` | The process list of Windows. It is the real code behind the `ProcessSource` trait. It only reads |
-| `save_cmd.rs` | The real save, for the popup and for the command. The commands `--save-active` and `--list-accounts`. Only Onar runs `--save-active`, because it closes Riot Client |
+| `save_cmd.rs` | The real save and restart, for the popup and for the command. The commands `--save-active` and `--list-accounts`. Only Onar runs `--save-active`, because it restarts Riot Client |
 | `riot_writer.rs` | The write and the remove of the session files. It replaces a file in one step and refuses links. It is the real code behind the `SessionFileWriter` trait |
 | `stopper.rs` | The forced stop of one client process. It examines the name on the same handle. It is the real code behind the `ProcessStopper` trait |
 | `riot_installs.rs` | The install list of Riot: the program of Riot Client and the folders of League of Legends |
 | `lol_api.rs` | The phase of the LoL client from its local API. It is the real code behind the `LolClientApi` trait |
 | `riot_start.rs` | The start of Riot Client for a game. It is the real code behind the `ClientStarter` trait |
 | `switch_parts.rs` | The real parts of a switch in one function. It blocks, so it does not run on the UI thread. The popup of #12 uses it |
-| `switch_cmd.rs` | The command `--switch`: the questions, the steps and the result in the console. Only Onar runs it |
+| `switch_cmd.rs` | The command `--switch`: the questions, the steps, the recovery of a dead session and the result in the console. Only Onar runs it |
 
 ## The checks
 

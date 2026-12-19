@@ -197,7 +197,7 @@ The report fields and the update helper still need review before production use.
 | The forced stop (#10) | If a client process still runs after the clean close and the wait, the app stops it by force. It never stops Vanguard and never stops a game | Without it, one process that hangs stops each switch. |
 | An open game (#10) | Onar closes the game by hand. The app waits a maximum of 3 minutes, then it stops the switch. This replaces the question of #6 for a game. The question stays for the LoL client | An app that closes a game can cost a match. |
 | The first real switch (#10) | A command runs it: `--switch "<name>" lol` or `val`. Only Onar runs it | The popup has no accounts before #12. The command closes Riot Client and changes the account. |
-| A dead session (#10) | The app tells Onar and stops. Riot Client stays at the sign-in | The full flow is #15. |
+| A dead session (#10) | The app tells Onar and stops. Riot Client stays at the sign-in. The recovery of #15 replaced this on 2026-12-19 | The full flow is #15. |
 | The active account is not in the vault (#10) | The switch stops. It does not add accounts | The app must not lose a session, and a new account needs a name. |
 | Riot Client does not accept the session in its file (#10) | The app waits 5 seconds, then it asks. After a "yes", it removes the session and does not save it. A record in the vault stays | Without the question, a session is lost when Riot Client is only slow. With a stop and no question, a dead session blocks each switch. |
 | The merge of the PR of #10 | Onar does the test with two real accounts. If it passes, Claude merges the PR | Onar gave this instruction for this PR. The rule that Onar merges all other PRs stays. |
