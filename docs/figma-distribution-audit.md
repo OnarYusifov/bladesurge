@@ -170,7 +170,7 @@ The original audit covered inspection only.
 
 This review updates the original inventory above.
 The [review record](https://github.com/OnarYusifov/bladesurge/issues/31#issuecomment-7824087046) lists the proposed actions.
-Onar approved the plan. Visual approval is pending.
+Onar approved all new Figma screens on 2026-12-19. The Windows tests remain open in #40.
 
 The private Screens page contains 86 new examples.
 Each link opens an editable frame. Keep the rendered views in Figma because the file contains Riot artwork.

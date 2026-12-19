@@ -4,7 +4,8 @@
 
 Onar approved the full issue order and the posted plans. See #42 for the section 15 decisions.
 The [private design review](https://github.com/OnarYusifov/bladesurge/issues/31#issuecomment-7824087046) has nine new groups.
-Check #31 for visual approval and the PR before starting #32. The proof in #35 is independent.
+Onar approved all new screens on 2026-12-19. PR #43 contains the design for #31.
+Check the merge status before starting #32 from main. The independent proof for #35 is in PR #44.
 Keep Add account on the left. Put the gear next to Quit on the right.
 The [audit](figma-distribution-audit.md) links each new frame. The design describes the target app.
 The current app still needs the implementation issues and the tests in #40.
