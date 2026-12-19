@@ -742,7 +742,11 @@ fn choices(model: &PopupModel, settings: bool) -> Div {
             div()
                 .id(("choice", index))
                 .role(gpui::Role::Label)
-                .aria_label(label)
+                .aria_label(format!(
+                    "{} {}",
+                    label,
+                    if on { ui_text::ON } else { ui_text::OFF }
+                ))
                 .aria_description(ui_text::UNAVAILABLE)
                 .tooltip(|_, cx| cx.new(|_| Hint(ui_text::UNAVAILABLE.into())).into())
                 .h(px(theme::ROW_HEIGHT))
@@ -1087,11 +1091,12 @@ impl Render for PopupView {
                             - theme::BAR_HEIGHT
                     })
                     .unwrap_or(f32::MAX);
-                let body = message(now, &model, max_height);
                 if matches!(model.screen(), Screen::List) && now.actions.is_empty() {
-                    div().child(body).child(footer(&model))
+                    div()
+                        .child(message(now, &model, max_height - theme::BAR_HEIGHT))
+                        .child(footer(&model))
                 } else {
-                    body
+                    message(now, &model, max_height)
                 }
             }
             _ if matches!(model.screen(), Screen::Adding(_)) => {
