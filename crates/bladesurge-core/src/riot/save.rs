@@ -337,6 +337,11 @@ pub fn save_and_reopen<K: KeySource, S: VaultStore>(
     }
 }
 
+/// Open Riot Client after a save, and wait for the sign-in.
+///
+/// If a game or a LoL client runs, start nothing and return `Failed`. If only
+/// Riot Client runs, start nothing and wait for the sign-in. Never start a
+/// second client.
 pub fn reopen_client(
     deps: &SignInDeps<'_>,
     starter: &dyn ClientStarter,
@@ -348,9 +353,11 @@ pub fn reopen_client(
     };
     if !process::running_games(&list, deps.config).is_empty()
         || !process::running_lol_clients(&list, deps.config).is_empty()
-        || !process::running_clients(&list, deps.config).is_empty()
     {
         return Reopen::Failed;
+    }
+    if !process::running_clients(&list, deps.config).is_empty() {
+        return Reopen::Started(launch::wait_for_sign_in(deps, expected));
     }
     let started = match game {
         Some(game) => starter.start(game, &deps.config.launch_args(game)),

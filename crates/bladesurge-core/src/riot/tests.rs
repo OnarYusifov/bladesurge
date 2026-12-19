@@ -971,8 +971,8 @@ fn play_that_starts_during_the_gesture_cancels_the_close() {
 
 mod restart {
     use super::*;
-    use crate::riot::launch::{ClientStarter, Game, SignInResult, StartError};
-    use crate::riot::save::{Recovery, Reopen, save_and_reopen};
+    use crate::riot::launch::{ClientStarter, Game, SignInDeps, SignInResult, StartError};
+    use crate::riot::save::{Recovery, Reopen, reopen_client, save_and_reopen};
     use std::cell::Cell;
 
     struct Starter<'a> {
@@ -1202,6 +1202,35 @@ mod restart {
         let vault = vault_with_main(PUUID, NAME, &file);
         let report = save_and_reopen(&world.deps(), &vault, NAME, &starter, None);
         assert_eq!(report.save.unwrap().kind, SaveKind::Replaced);
+    }
+
+    #[test]
+    fn open_client_waits_when_only_riot_client_runs() {
+        let expected = Puuid::parse(PUUID).unwrap();
+        for (extra, want) in [
+            (None, Reopen::Started(SignInResult::SignedIn)),
+            (Some("VALORANT-Win64-Shipping.exe"), Reopen::Failed),
+            (Some("League of Legends.exe"), Reopen::Failed),
+            (Some("LeagueClientUx.exe"), Reopen::Failed),
+        ] {
+            let world = World::new();
+            if let Some(name) = extra {
+                world.add_process(77, name);
+            }
+            let starter = Starter::new(&world);
+            let deps = SignInDeps {
+                config: &world.config,
+                lockfile: &world.lockfile,
+                processes: &world.processes,
+                api: &world.connector,
+                clock: &world.clock,
+            };
+            for game in [None, Some(Game::Lol)] {
+                assert_eq!(reopen_client(&deps, &starter, game, &expected), want);
+                assert_eq!(starter.starts.get(), 0);
+            }
+            assert_eq!(world.quits(), 0);
+        }
     }
 
     #[test]
