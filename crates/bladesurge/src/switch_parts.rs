@@ -11,8 +11,13 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use bladesurge_core::riot::api::Puuid;
 use bladesurge_core::riot::config::RiotConfig;
+use bladesurge_core::riot::files::{
+    SessionFileSource, SessionOwner, read_main_file, session_owner,
+};
 use bladesurge_core::riot::launch::Game;
+use bladesurge_core::riot::process::Clock;
 use bladesurge_core::riot::prompts::SwitchPrompts;
 use bladesurge_core::riot::switch::{
     SwitchDeps, SwitchError, SwitchObserver, SwitchOutcome, switch_account,
@@ -92,6 +97,37 @@ impl RealParts {
             observer,
         }
     }
+}
+
+/// Tell if the main session file of Riot Client now names the account
+/// `puuid`. The popup uses it to answer the dead-session question by itself,
+/// only for the same account. A missing file, a read error, a file that does
+/// not tell its account and a different account all give false: then the
+/// question shows. The function keeps and logs no bytes.
+pub fn main_file_names(puuid: &Puuid) -> bool {
+    let Some(local) = env_path(config::LOCAL_APP_DATA_VAR) else {
+        return false;
+    };
+    file_names(
+        &RiotFiles::from_local_app_data(&local),
+        &SystemClock,
+        &RiotConfig::default(),
+        puuid,
+    )
+}
+
+/// The same as [`main_file_names`], with the parts that the caller gives.
+fn file_names(
+    source: &dyn SessionFileSource,
+    clock: &dyn Clock,
+    config: &RiotConfig,
+    puuid: &Puuid,
+) -> bool {
+    // The bytes are `Zeroizing`: they are erased when they drop here.
+    matches!(
+        read_main_file(source, clock, config),
+        Ok(Some(bytes)) if session_owner(&bytes, puuid) == SessionOwner::Same
+    )
 }
 
 /// The reasons why a switch does not run to the end.
@@ -188,11 +224,13 @@ pub fn run_switch_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bladesurge_core::riot::files::{FileError, FileErrorKind, SaveRoot};
     use bladesurge_core::riot::prompts::{Question, WaitControl};
     use bladesurge_core::riot::switch::NoSwitchObserver;
     use bladesurge_core::vault::VaultError;
     use std::cell::Cell;
     use std::time::Duration;
+    use zeroize::Zeroizing;
 
     struct CountingPrompts {
         calls: Cell<u32>,
@@ -276,6 +314,56 @@ mod tests {
         assert!(!lol.join(&name).exists());
         assert!(client.join("keep.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A source with one main session file, or a failure.
+    struct OneFile(Result<&'static str, FileErrorKind>);
+
+    impl SessionFileSource for OneFile {
+        fn list(&self, _: SaveRoot) -> Result<Vec<String>, FileError> {
+            Ok(Vec::new())
+        }
+
+        fn read(&self, _: SaveRoot, _: &str, _: usize) -> Result<Zeroizing<Vec<u8>>, FileError> {
+            match self.0 {
+                Ok(text) => Ok(Zeroizing::new(text.as_bytes().to_vec())),
+                Err(kind) => Err(FileError {
+                    kind,
+                    os_code: None,
+                }),
+            }
+        }
+    }
+
+    struct NoWait;
+
+    impl Clock for NoWait {
+        fn now_unix(&self) -> u64 {
+            0
+        }
+
+        fn sleep(&self, _: Duration) {}
+    }
+
+    // The claims are `{"sub":"synthetic-puuid"}` and `{"sub":"other-puuid"}`.
+    const SAME: &str = "id_token: \"synthetic.eyJzdWIiOiJzeW50aGV0aWMtcHV1aWQifQ.synthetic\"\n";
+    const OTHER: &str = "id_token: \"synthetic.eyJzdWIiOiJvdGhlci1wdXVpZCJ9.synthetic\"\n";
+
+    fn names(file: Result<&'static str, FileErrorKind>) -> bool {
+        let puuid = Puuid::parse("synthetic-puuid").expect("a PUUID");
+        file_names(&OneFile(file), &NoWait, &RiotConfig::default(), &puuid)
+    }
+
+    #[test]
+    fn only_the_same_account_in_the_file_gives_true() {
+        assert!(names(Ok(SAME)));
+        assert!(!names(Ok(OTHER)), "a different account");
+        assert!(!names(Ok("refresh_token: abc\n")), "no account");
+        assert!(!names(Ok("id_token: broken\n")), "an unknown account");
+        assert!(!names(Ok("")), "an empty file");
+        assert!(!names(Err(FileErrorKind::Missing)), "no file");
+        assert!(!names(Err(FileErrorKind::Other)), "a read error");
+        assert!(!names(Err(FileErrorKind::TooLarge)), "a large file");
     }
 
     #[test]

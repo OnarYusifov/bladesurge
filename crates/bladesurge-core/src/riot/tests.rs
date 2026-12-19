@@ -20,7 +20,7 @@ use super::process::ProcessInfo;
 use super::save::{
     SaveDeps, SaveError, SaveKind, SaveObserver, SaveOutcome, SaveStep, save_active,
 };
-use crate::vault::{KeySourceError, Session, StoreError, Vault, VaultStore};
+use crate::vault::{KeySourceError, Session, SessionFile, StoreError, Vault, VaultStore};
 
 const PUUID: &str = "00000000-0000-4000-8000-000000000000";
 const OTHER_PUUID: &str = "00000000-0000-4000-8000-000000000001";
@@ -142,6 +142,26 @@ fn vault_with(puuid: &str, name: &str) -> TestVault {
     vault
 }
 
+/// A vault that holds one account with a main session file.
+fn vault_with_main(puuid: &str, name: &str, main: &str) -> TestVault {
+    let vault = no_vault();
+    vault.create().expect("create");
+    let mut open = vault.unlock().expect("unlock");
+    let path = super::files::record_path(SaveRoot::RiotClientData, "RiotGamesPrivateSettings.yaml");
+    let session = Session {
+        puuid: puuid.to_owned(),
+        files: vec![SessionFile {
+            path,
+            bytes: main.as_bytes().to_vec().into(),
+        }],
+        saved_at: 1,
+    };
+    open.add(name, session).expect("add");
+    vault.save(open).expect("save");
+    vault.keys().calls.set(0);
+    vault
+}
+
 fn vault_bytes(vault: &TestVault) -> Option<Vec<u8>> {
     vault.store().0.borrow().clone()
 }
@@ -214,11 +234,11 @@ fn the_steps_are_shown_in_order() {
     assert_eq!(
         *world.observer.0.borrow(),
         [
+            SaveStep::UnlockPrompt { prompt: 1, of: 2 },
+            SaveStep::UnlockPrompt { prompt: 2, of: 2 },
             SaveStep::ClosingClient,
             SaveStep::WaitingForExit,
             SaveStep::ReadingFiles,
-            SaveStep::UnlockPrompt { prompt: 1, of: 2 },
-            SaveStep::UnlockPrompt { prompt: 2, of: 2 },
             SaveStep::Writing,
         ]
     );
@@ -269,6 +289,24 @@ fn a_second_save_of_the_same_account_replaces_the_record() {
 }
 
 #[test]
+fn a_record_whose_puuid_differs_only_by_case_is_found_and_replaced() {
+    let world = World::new();
+    *world.script.puuid.borrow_mut() = "ABCDEF00-0000-4000-8000-000000000000".to_owned();
+    let vault = vault_with("abcdef00-0000-4000-8000-000000000000", NAME);
+    let outcome = world.save(&vault, "Another name").expect("save");
+    assert_eq!(
+        outcome,
+        SaveOutcome {
+            name: NAME.to_owned(),
+            kind: SaveKind::Replaced
+        }
+    );
+    let rows = vault.unlock().expect("unlock").index().to_vec();
+    assert_eq!(rows.len(), 1, "no second record");
+    assert_eq!(rows[0].name, NAME);
+}
+
+#[test]
 fn a_new_account_with_a_used_name_gives_name_in_use() {
     let world = World::new();
     let vault = vault_with(OTHER_PUUID, NAME);
@@ -278,7 +316,7 @@ fn a_new_account_with_a_used_name_gives_name_in_use() {
 }
 
 #[test]
-fn no_session_in_the_file_gives_the_error_and_no_gesture() {
+fn no_session_after_the_close_keeps_the_old_vault() {
     for content in [
         "rso-authenticator:\n  tdid:\n    value: \"synthetic-device\"\n",
         "",
@@ -294,7 +332,7 @@ fn no_session_in_the_file_gives_the_error_and_no_gesture() {
         let before = vault_bytes(&vault);
         assert_eq!(world.save(&vault, NAME), Err(SaveError::NoSessionInFile));
         assert_eq!(vault_bytes(&vault), before);
-        assert_eq!(key_calls(&vault), 0);
+        assert_eq!(key_calls(&vault), 1);
     }
 }
 
@@ -406,7 +444,7 @@ fn a_session_of_another_account_after_the_close_is_not_saved() {
         Err(SaveError::SessionOfOtherAccount)
     );
     assert_eq!(world.quits(), 1);
-    assert_eq!(key_calls(&vault), 0);
+    assert_eq!(key_calls(&vault), 1);
     assert_eq!(vault_bytes(&vault), before);
 }
 
@@ -515,7 +553,7 @@ fn a_client_that_stays_gives_the_error_without_real_waiting() {
     assert!(started.elapsed() < Duration::from_secs(1));
     assert_eq!(world.clock.slept(), world.config.exit_wait);
     assert_eq!(world.quits(), 1, "one quit and no forced stop");
-    assert_eq!(key_calls(&vault), 0);
+    assert_eq!(key_calls(&vault), 1);
     assert_eq!(vault_bytes(&vault), before);
 }
 
@@ -528,16 +566,18 @@ fn a_cancelled_gesture_gives_the_cancel_error() {
     assert_eq!(world.save(&vault, NAME), Err(SaveError::Cancelled));
     assert_eq!(vault_bytes(&vault), before);
 
+    assert_eq!(world.quits(), 0);
     // A first save that is cancelled makes no vault file.
     let world = World::new();
     let vault = no_vault();
     vault.keys().error.set(Some(KeySourceError::Cancelled));
     assert_eq!(world.save(&vault, NAME), Err(SaveError::Cancelled));
     assert_eq!(vault_bytes(&vault), None);
+    assert_eq!(world.quits(), 0);
 }
 
 #[test]
-fn the_limits_give_an_error_before_the_unlock() {
+fn the_limits_stop_the_write() {
     let mut world = World::new();
     world.config.max_files = 1;
     let vault = vault_with(OTHER_PUUID, "Other#EUW");
@@ -546,7 +586,7 @@ fn the_limits_give_an_error_before_the_unlock() {
         world.save(&vault, NAME),
         Err(SaveError::Files(FilesError::TooManyFiles))
     );
-    assert_eq!(key_calls(&vault), 0);
+    assert_eq!(key_calls(&vault), 1);
     assert_eq!(vault_bytes(&vault), before);
 
     let mut world = World::new();
@@ -557,12 +597,12 @@ fn the_limits_give_an_error_before_the_unlock() {
         world.save(&vault, NAME),
         Err(SaveError::Files(FilesError::TooLarge))
     );
-    assert_eq!(key_calls(&vault), 0);
+    assert_eq!(key_calls(&vault), 2);
     assert_eq!(vault_bytes(&vault), None);
 }
 
 #[test]
-fn a_file_that_stays_locked_gives_a_files_error_before_the_unlock() {
+fn a_file_that_stays_locked_stops_the_write() {
     let world = World::new();
     world
         .files
@@ -576,7 +616,7 @@ fn a_file_that_stays_locked_gives_a_files_error_before_the_unlock() {
             ..
         }))
     ));
-    assert_eq!(key_calls(&vault), 0);
+    assert_eq!(key_calls(&vault), 2);
 }
 
 #[test]
@@ -678,7 +718,7 @@ fn a_quit_without_an_answer_and_a_client_that_stays_is_not_confirmed() {
         assert_eq!(world.save(&vault, NAME), Err(SaveError::QuitNotConfirmed));
         assert_eq!(world.clock.slept(), world.config.exit_wait, "the wait ran");
         assert_eq!(world.quits(), 1, "one quit and no forced stop");
-        assert_eq!(key_calls(&vault), 0, "no gesture");
+        assert_eq!(key_calls(&vault), 1);
         assert_eq!(vault_bytes(&vault), before);
     }
 }
@@ -695,7 +735,7 @@ fn a_quit_without_an_answer_and_a_lockfile_that_stays_is_not_confirmed() {
         let vault = vault_with(OTHER_PUUID, "Other#EUW");
         let before = vault_bytes(&vault);
         assert_eq!(world.save(&vault, NAME), Err(SaveError::QuitNotConfirmed));
-        assert_eq!(key_calls(&vault), 0, "no gesture");
+        assert_eq!(key_calls(&vault), 1);
         assert_eq!(vault_bytes(&vault), before);
         assert_eq!(world.files.reads(), 0, "no file read");
     }
@@ -720,9 +760,9 @@ fn a_quit_with_another_error_stops_at_once_without_a_wait() {
         let before = vault_bytes(&vault);
         assert_eq!(world.save(&vault, NAME), Err(SaveError::Api(error)));
         assert_eq!(world.clock.sleeps(), 0, "no wait: {kind:?}");
-        // Two looks before the quit, and no look after it.
-        assert_eq!(world.processes.calls(), 2, "no wait: {kind:?}");
-        assert_eq!(key_calls(&vault), 0);
+        // Check the processes twice on each side of the gesture.
+        assert_eq!(world.processes.calls(), 4, "no wait: {kind:?}");
+        assert_eq!(key_calls(&vault), 1);
         assert_eq!(vault_bytes(&vault), before);
     }
 }
@@ -810,7 +850,7 @@ fn a_vault_that_appears_during_the_save_is_not_replaced() {
         Err(SaveError::VaultChanged)
     );
     assert_eq!(shared.borrow().as_deref(), Some(appeared.as_slice()));
-    assert_eq!(vault.keys().calls.get(), 0, "no gesture");
+    assert_eq!(vault.keys().calls.get(), 2);
 }
 
 #[test]
@@ -879,4 +919,582 @@ fn the_messages_are_short_sentences() {
         SaveError::GameOpen.to_string(),
         "A game is open. Close the game. Then save the account again."
     );
+}
+
+struct DuringGesture<F: Fn(u8)>(F);
+impl<F: Fn(u8)> SaveObserver for DuringGesture<F> {
+    fn step(&self, step: SaveStep) {
+        if let SaveStep::UnlockPrompt { prompt, .. } = step {
+            (self.0)(prompt);
+        }
+    }
+}
+
+#[test]
+fn the_second_gesture_can_cancel_without_an_empty_file_or_a_close() {
+    let world = World::new();
+    let vault = no_vault();
+    let observer = DuringGesture(|prompt| {
+        if prompt == 2 {
+            vault.keys().error.set(Some(KeySourceError::Cancelled));
+        }
+    });
+    let deps = SaveDeps {
+        observer: &observer,
+        ..world.deps()
+    };
+    assert_eq!(save_active(&deps, &vault, NAME), Err(SaveError::Cancelled));
+    assert_eq!(world.quits(), 0);
+    assert_eq!(key_calls(&vault), 2);
+    assert!(vault_bytes(&vault).is_none());
+}
+
+#[test]
+fn an_account_change_during_the_gesture_cancels_the_close() {
+    let world = World::new();
+    let vault = vault_with(PUUID, NAME);
+    let before = vault_bytes(&vault);
+    let observer = DuringGesture(|_| *world.script.puuid.borrow_mut() = OTHER_PUUID.to_owned());
+    let deps = SaveDeps {
+        observer: &observer,
+        ..world.deps()
+    };
+    assert_eq!(
+        save_active(&deps, &vault, NAME),
+        Err(SaveError::SessionOfOtherAccount)
+    );
+    assert_eq!(world.quits(), 0);
+    assert_eq!(vault_bytes(&vault), before);
+}
+
+#[test]
+fn play_that_starts_during_the_gesture_cancels_the_close() {
+    for (process, why) in [
+        ("LeagueClientUx.exe", SaveError::LolClientOpen),
+        ("VALORANT-Win64-Shipping.exe", SaveError::GameOpen),
+    ] {
+        let world = World::new();
+        let vault = vault_with(PUUID, NAME);
+        let before = vault_bytes(&vault);
+        let observer = DuringGesture(|_| world.add_process(99, process));
+        let deps = SaveDeps {
+            observer: &observer,
+            ..world.deps()
+        };
+        assert_eq!(save_active(&deps, &vault, NAME), Err(why));
+        assert_eq!(world.quits(), 0);
+        assert_eq!(vault_bytes(&vault), before);
+    }
+}
+
+/// An observer that cancels at the `n`th call of `cancelled`.
+struct CancelAt {
+    calls: std::cell::Cell<u32>,
+    at: u32,
+}
+impl SaveObserver for CancelAt {
+    fn step(&self, _step: SaveStep) {}
+    fn cancelled(&self) -> bool {
+        self.calls.set(self.calls.get() + 1);
+        self.calls.get() >= self.at
+    }
+}
+
+#[test]
+fn a_cancel_before_the_gesture_asks_for_no_unlock() {
+    let world = World::new();
+    let vault = vault_with(PUUID, NAME);
+    let before = vault_bytes(&vault);
+    let observer = CancelAt {
+        calls: Default::default(),
+        at: 1,
+    };
+    let deps = SaveDeps {
+        observer: &observer,
+        ..world.deps()
+    };
+    assert_eq!(save_active(&deps, &vault, NAME), Err(SaveError::Cancelled));
+    assert_eq!(key_calls(&vault), 0);
+    assert_eq!(world.quits(), 0);
+    assert_eq!(vault_bytes(&vault), before);
+}
+
+#[test]
+fn a_cancel_after_the_gesture_closes_nothing() {
+    let world = World::new();
+    let vault = vault_with(PUUID, NAME);
+    let before = vault_bytes(&vault);
+    let observer = CancelAt {
+        calls: Default::default(),
+        at: 2,
+    };
+    let deps = SaveDeps {
+        observer: &observer,
+        ..world.deps()
+    };
+    assert_eq!(save_active(&deps, &vault, NAME), Err(SaveError::Cancelled));
+    assert_eq!(key_calls(&vault), 1);
+    assert_eq!(world.quits(), 0);
+    assert_eq!(vault_bytes(&vault), before);
+}
+
+mod restart {
+    use super::*;
+    use crate::riot::launch::{ClientStarter, Game, SignInDeps, SignInResult, StartError};
+    use crate::riot::save::{Recovery, Reopen, reopen_client, save_and_reopen};
+    use std::cell::Cell;
+
+    struct Starter<'a> {
+        world: &'a World,
+        starts: Cell<u32>,
+        game: Cell<Option<Game>>,
+        fail: bool,
+    }
+    impl<'a> Starter<'a> {
+        fn new(world: &'a World) -> Self {
+            Self {
+                world,
+                starts: Cell::new(0),
+                game: Cell::new(None),
+                fail: false,
+            }
+        }
+    }
+    impl ClientStarter for Starter<'_> {
+        fn check(&self) -> Result<(), StartError> {
+            Ok(())
+        }
+        fn start_home(&self) -> Result<(), StartError> {
+            self.starts.set(self.starts.get() + 1);
+            if self.fail {
+                return Err(StartError { os_code: None });
+            }
+            self.world.add_process(1234, "Riot Client.exe");
+            Ok(())
+        }
+        fn start(&self, game: Game, args: &[String]) -> Result<(), StartError> {
+            assert_eq!(args, self.world.config.launch_args(game));
+            self.game.set(Some(game));
+            self.start_home()
+        }
+    }
+
+    #[test]
+    fn add_reopens_home_and_recovery_opens_only_the_selected_game() {
+        for game in [None, Some(Game::Lol), Some(Game::Valorant)] {
+            let world = World::new();
+            world.put_main_file(&main_file_of(PUUID));
+            let vault = vault_with(PUUID, NAME);
+            let starter = Starter::new(&world);
+            let expected = Puuid::parse(PUUID).unwrap();
+            let recovery = game.map(|game| Recovery {
+                game,
+                expected: &expected,
+                id: vault.read_index().unwrap()[0].id,
+            });
+            let report = save_and_reopen(&world.deps(), &vault, NAME, &starter, recovery);
+            assert_eq!(report.save.unwrap().kind, SaveKind::Replaced);
+            assert_eq!(report.reopen, Reopen::Started(SignInResult::SignedIn));
+            assert_eq!(starter.game.get(), game);
+            assert_eq!(starter.starts.get(), 1);
+        }
+    }
+
+    #[test]
+    fn recovery_needs_the_expected_account_and_the_original_record() {
+        for wrong_account in [false, true] {
+            let world = World::new();
+            let vault = vault_with(PUUID, NAME);
+            let before = vault_bytes(&vault);
+            let starter = Starter::new(&world);
+            let expected = Puuid::parse(if wrong_account { OTHER_PUUID } else { PUUID }).unwrap();
+            let recovery = Recovery {
+                game: Game::Lol,
+                expected: &expected,
+                id: crate::vault::AccountId::from_bytes([0; 16]),
+            };
+            let report = save_and_reopen(&world.deps(), &vault, NAME, &starter, Some(recovery));
+            assert_eq!(
+                report.save,
+                Err(if wrong_account {
+                    SaveError::SessionOfOtherAccount
+                } else {
+                    SaveError::VaultChanged
+                })
+            );
+            assert_eq!(report.reopen, Reopen::NotAttempted);
+            assert_eq!(world.quits(), 0);
+            assert_eq!(vault_bytes(&vault), before);
+        }
+    }
+
+    #[test]
+    fn an_unconfirmed_exit_never_starts_another_client() {
+        let world = World::new();
+        world.script.quit_stops_client.set(false);
+        let starter = Starter::new(&world);
+        let report = save_and_reopen(&world.deps(), &no_vault(), NAME, &starter, None);
+        assert_eq!(report.save, Err(SaveError::ClientStillRuns));
+        assert_eq!(report.reopen, Reopen::NotAttempted);
+        assert_eq!(starter.starts.get(), 0);
+    }
+
+    struct Denied(Vec<u8>);
+    impl VaultStore for Denied {
+        fn read(&self) -> Result<Option<Vec<u8>>, StoreError> {
+            Ok(Some(self.0.clone()))
+        }
+        fn write(&self, _: &[u8]) -> Result<(), StoreError> {
+            Err(StoreError { os_code: None })
+        }
+    }
+
+    #[test]
+    fn failed_write_and_failed_restart_have_independent_results() {
+        for fail in [false, true] {
+            let world = World::new();
+            let mut starter = Starter::new(&world);
+            starter.fail = fail;
+            let old = vault_bytes(&vault_with(PUUID, NAME)).unwrap();
+            let vault = Vault::new(FakeKeys::new(), Denied(old.clone()));
+            let report = save_and_reopen(&world.deps(), &vault, NAME, &starter, None);
+            assert!(matches!(report.save, Err(SaveError::Vault(_))));
+            assert_eq!(
+                report.reopen,
+                if fail {
+                    Reopen::Failed
+                } else {
+                    Reopen::Started(SignInResult::SignedIn)
+                }
+            );
+            assert_eq!(starter.starts.get(), 1);
+            assert_eq!(vault.store().0, old);
+        }
+    }
+
+    fn recovery_report(
+        world: &World,
+        vault: &TestVault,
+        starter: &Starter<'_>,
+    ) -> crate::riot::save::SaveReport {
+        let expected = Puuid::parse(PUUID).unwrap();
+        let recovery = Recovery {
+            game: Game::Lol,
+            expected: &expected,
+            id: vault.read_index().unwrap()[0].id,
+        };
+        save_and_reopen(&world.deps(), vault, NAME, starter, Some(recovery))
+    }
+
+    fn stored_main(vault: &TestVault) -> Vec<u8> {
+        let open = vault.unlock().unwrap();
+        let id = vault.read_index().unwrap()[0].id;
+        let main = open
+            .session(&id)
+            .unwrap()
+            .files
+            .iter()
+            .find(|file| {
+                file.path
+                    == super::super::files::record_path(
+                        SaveRoot::RiotClientData,
+                        "RiotGamesPrivateSettings.yaml",
+                    )
+            })
+            .map(|file| file.bytes.to_vec());
+        main.unwrap()
+    }
+
+    #[test]
+    fn a_recovery_never_saves_the_dead_file_when_the_sign_in_is_not_kept() {
+        let dead = main_file_of(PUUID);
+        let world = world_not_kept(&dead);
+        let vault = vault_with_main(PUUID, NAME, &dead);
+        let before = vault_bytes(&vault);
+        let starter = Starter::new(&world);
+        let report = recovery_report(&world, &vault, &starter);
+        assert_eq!(report.save, Err(SaveError::StaySignedInOff));
+        assert_eq!(report.reopen, Reopen::NotAttempted);
+        assert_eq!(world.quits(), 0);
+        assert_eq!(starter.starts.get(), 0);
+        assert_eq!(vault_bytes(&vault), before);
+    }
+
+    #[test]
+    fn a_recovery_saves_a_new_file_when_the_sign_in_is_not_kept() {
+        let dead = main_file_of(PUUID);
+        let world = world_not_kept(&format!("{dead}new: \"synthetic-new\"\n"));
+        let vault = vault_with_main(PUUID, NAME, &dead);
+        let starter = Starter::new(&world);
+        let report = recovery_report(&world, &vault, &starter);
+        assert_eq!(report.save.unwrap().kind, SaveKind::Replaced);
+        assert_eq!(world.quits(), 1);
+        assert!(
+            String::from_utf8(stored_main(&vault))
+                .unwrap()
+                .contains("synthetic-new")
+        );
+    }
+
+    #[test]
+    fn a_recovery_that_finds_the_dead_file_after_the_close_is_not_renewed() {
+        let dead = main_file_of(PUUID);
+        let world = World::new();
+        world.put_main_file(&dead);
+        let vault = vault_with_main(PUUID, NAME, &dead);
+        let before = vault_bytes(&vault);
+        let starter = Starter::new(&world);
+        let report = recovery_report(&world, &vault, &starter);
+        assert_eq!(report.save, Err(SaveError::SessionNotRenewed));
+        assert_eq!(world.quits(), 1);
+        assert_eq!(report.reopen, Reopen::Started(SignInResult::SignedIn));
+        assert_eq!(starter.starts.get(), 1);
+        assert_eq!(vault_bytes(&vault), before);
+    }
+
+    #[test]
+    fn a_new_account_saves_the_same_file_in_all_three_situations() {
+        let file = main_file_of(PUUID);
+        // The sign-in is not kept and the file holds the session.
+        let world = world_not_kept(&file);
+        let starter = Starter::new(&world);
+        let report = save_and_reopen(&world.deps(), &no_vault(), NAME, &starter, None);
+        assert_eq!(report.save.unwrap().kind, SaveKind::Added);
+        // The sign-in is kept and the file is the same after the close.
+        let world = World::new();
+        world.put_main_file(&file);
+        let starter = Starter::new(&world);
+        let report = save_and_reopen(&world.deps(), &no_vault(), NAME, &starter, None);
+        assert_eq!(report.save.unwrap().kind, SaveKind::Added);
+        // A normal save of a known account replaces the record, also when the
+        // file did not change.
+        let vault = vault_with_main(PUUID, NAME, &file);
+        let report = save_and_reopen(&world.deps(), &vault, NAME, &starter, None);
+        assert_eq!(report.save.unwrap().kind, SaveKind::Replaced);
+    }
+
+    #[test]
+    fn a_recovery_without_a_vault_closes_nothing() {
+        let world = World::new();
+        let vault = no_vault();
+        let starter = Starter::new(&world);
+        let expected = Puuid::parse(PUUID).unwrap();
+        let recovery = Recovery {
+            game: Game::Lol,
+            expected: &expected,
+            id: crate::vault::AccountId::from_bytes([0; 16]),
+        };
+        let report = save_and_reopen(&world.deps(), &vault, NAME, &starter, Some(recovery));
+        assert_eq!(report.save, Err(SaveError::VaultChanged));
+        assert_eq!(report.reopen, Reopen::NotAttempted);
+        assert_eq!(world.quits(), 0);
+        assert_eq!(key_calls(&vault), 0);
+        assert!(vault_bytes(&vault).is_none());
+    }
+
+    #[test]
+    fn a_recovery_with_an_unknown_owner_saves_nothing_even_when_the_sign_in_is_kept() {
+        // The file holds a session, but it does not name its account. A
+        // recovery needs the proof, so the old record stays.
+        let world = World::new();
+        world.put_main_file(MAIN_FILE);
+        let vault = vault_with_main(PUUID, NAME, &main_file_of(PUUID));
+        let before = vault_bytes(&vault);
+        let starter = Starter::new(&world);
+        let report = recovery_report(&world, &vault, &starter);
+        assert_eq!(report.save, Err(SaveError::SessionOwnerUnknown));
+        assert_eq!(world.quits(), 1);
+        assert_eq!(report.reopen, Reopen::Started(SignInResult::SignedIn));
+        assert_eq!(vault_bytes(&vault), before);
+    }
+
+    #[test]
+    fn open_client_waits_when_only_riot_client_runs() {
+        let expected = Puuid::parse(PUUID).unwrap();
+        for (extra, want) in [
+            (None, Reopen::Started(SignInResult::SignedIn)),
+            (Some("VALORANT-Win64-Shipping.exe"), Reopen::Failed),
+            (Some("League of Legends.exe"), Reopen::Failed),
+            (Some("LeagueClientUx.exe"), Reopen::Failed),
+        ] {
+            let world = World::new();
+            if let Some(name) = extra {
+                world.add_process(77, name);
+            }
+            let starter = Starter::new(&world);
+            let deps = SignInDeps {
+                config: &world.config,
+                lockfile: &world.lockfile,
+                processes: &world.processes,
+                api: &world.connector,
+                clock: &world.clock,
+            };
+            for game in [None, Some(Game::Lol)] {
+                assert_eq!(reopen_client(&deps, &starter, game, &expected), want);
+                assert_eq!(starter.starts.get(), 0);
+            }
+            assert_eq!(world.quits(), 0);
+        }
+    }
+
+    #[test]
+    fn a_restart_failure_does_not_undo_a_save() {
+        let world = World::new();
+        let mut starter = Starter::new(&world);
+        starter.fail = true;
+        let vault = no_vault();
+        let report = save_and_reopen(&world.deps(), &vault, NAME, &starter, None);
+        assert_eq!(report.save.unwrap().kind, SaveKind::Added);
+        assert_eq!(report.reopen, Reopen::Failed);
+        assert_eq!(vault.read_index().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn the_manual_wait_accepts_a_second_factor_and_shows_the_full_notice() {
+    use super::launch::{ManualStep, SignInDeps, wait_for_manual_sign_in};
+    let world = World::new();
+    let deps = SignInDeps {
+        config: &world.config,
+        processes: &world.processes,
+        clock: &world.clock,
+        lockfile: &world.lockfile,
+        api: &world.connector,
+    };
+    let expected = Puuid::parse(PUUID).unwrap();
+    world.script.state.set(SessionState {
+        kind: SessionKind::NeedsMultifactor,
+        persist_login: false,
+    });
+    let mut noticed = false;
+    let result = wait_for_manual_sign_in(&deps, &expected, |step| {
+        match step {
+            ManualStep::SecondFactor(_) => world.script.state.set(SessionState {
+                kind: SessionKind::Authenticated,
+                persist_login: true,
+            }),
+            ManualStep::Notice(_) => noticed = true,
+            _ => panic!("unexpected step"),
+        }
+        true
+    });
+    assert_eq!(result, Ok(()));
+    assert!(noticed);
+    assert_eq!(
+        world.clock.slept(),
+        world.config.manual_sign_in_poll + world.config.restart_notice
+    );
+    assert_eq!(world.quits(), 0);
+}
+
+#[test]
+fn the_manual_wait_never_closes_on_timeout_wrong_account_or_cancel() {
+    use super::launch::{ManualError, SignInDeps, wait_for_manual_sign_in};
+    let world = World::new();
+    let deps = SignInDeps {
+        config: &world.config,
+        processes: &world.processes,
+        clock: &world.clock,
+        lockfile: &world.lockfile,
+        api: &world.connector,
+    };
+    let wait = |account, accept| {
+        wait_for_manual_sign_in(&deps, &Puuid::parse(account).unwrap(), |_| accept)
+    };
+    assert_eq!(wait(PUUID, false), Err(ManualError::Cancelled));
+    assert_eq!(wait(OTHER_PUUID, true), Err(ManualError::WrongAccount));
+    world.script.state.set(SessionState {
+        kind: SessionKind::NeedsCredentials,
+        persist_login: false,
+    });
+    assert_eq!(wait(PUUID, true), Err(ManualError::Timeout));
+    assert_eq!(world.clock.slept(), world.config.manual_sign_in_wait);
+    assert_eq!(world.quits(), 0);
+}
+
+#[test]
+fn the_manual_wait_can_cancel_while_the_sign_in_is_open() {
+    use super::launch::{ManualError, ManualStep, SignInDeps, wait_for_manual_sign_in};
+    let world = World::new();
+    let deps = SignInDeps {
+        config: &world.config,
+        processes: &world.processes,
+        clock: &world.clock,
+        lockfile: &world.lockfile,
+        api: &world.connector,
+    };
+    world.script.state.set(SessionState {
+        kind: SessionKind::NeedsCredentials,
+        persist_login: false,
+    });
+    let mut shown = Vec::new();
+    let result = wait_for_manual_sign_in(&deps, &Puuid::parse(PUUID).unwrap(), |step| {
+        shown.push(step);
+        shown.len() < 3
+    });
+    assert_eq!(result, Err(ManualError::Cancelled));
+    assert!(
+        shown
+            .iter()
+            .all(|step| matches!(step, ManualStep::SignIn(_)))
+    );
+    assert_eq!(world.clock.sleeps(), 2);
+    assert_eq!(world.quits(), 0);
+}
+
+#[test]
+fn the_manual_wait_goes_on_when_riot_client_closes_and_never_closes_it() {
+    use super::launch::{ManualError, SignInDeps, wait_for_manual_sign_in};
+    let world = World::new();
+    let deps = SignInDeps {
+        config: &world.config,
+        processes: &world.processes,
+        clock: &world.clock,
+        lockfile: &world.lockfile,
+        api: &world.connector,
+    };
+    let expected = Puuid::parse(PUUID).unwrap();
+    world.script.state.set(SessionState {
+        kind: SessionKind::NeedsCredentials,
+        persist_login: false,
+    });
+    // Riot Client closes on the first look. It comes back later.
+    let mut looks = 0;
+    let result = wait_for_manual_sign_in(&deps, &expected, |_| {
+        looks += 1;
+        match looks {
+            1 => {
+                world.processes.0.borrow_mut().clear();
+                *world.lockfile.0.borrow_mut() = None;
+            }
+            3 => {
+                world.add_process(1234, "Riot Client.exe");
+                *world.lockfile.0.borrow_mut() = Some(LOCKFILE.to_owned());
+                world.script.state.set(SessionState {
+                    kind: SessionKind::Authenticated,
+                    persist_login: true,
+                });
+            }
+            _ => {}
+        }
+        true
+    });
+    assert_eq!(result, Ok(()));
+    // Riot Client that stays closed ends with a time-out.
+    let world = World::new();
+    world.processes.0.borrow_mut().clear();
+    *world.lockfile.0.borrow_mut() = None;
+    let deps = SignInDeps {
+        config: &world.config,
+        processes: &world.processes,
+        clock: &world.clock,
+        lockfile: &world.lockfile,
+        api: &world.connector,
+    };
+    assert_eq!(
+        wait_for_manual_sign_in(&deps, &expected, |_| true),
+        Err(ManualError::Timeout)
+    );
+    assert_eq!(world.script.connects.get(), 0);
+    assert_eq!(world.quits(), 0);
 }

@@ -15,7 +15,9 @@ use crate::preferences::{Error, Preferences};
 use crate::save_cmd::closed_note;
 use crate::setup::Page;
 use crate::switch_parts::RunError;
-use crate::work::{Work, WorkError, WorkStep};
+use crate::work::{Restart, Work, WorkError, WorkResult, WorkStep};
+use bladesurge_core::riot::launch::{ManualError, ManualStep};
+use bladesurge_core::riot::save::Reopen;
 
 pub const BACK: &str = "Back";
 pub const SETTINGS: &str = "Settings";
@@ -158,7 +160,12 @@ pub const NAME_HELP: &str = "The name is not encrypted. Do not use a secret.";
 pub const NAME_IN_USE: &str = "Another account has this name. Use a different name.";
 /// The same in the footer, for a rename. The space there is small.
 pub const NAME_IN_USE_SHORT: &str = "Another account has this name.";
-pub const FORM_TEXT: &str = "Riot Client closes for the save. Windows Hello asks for your gesture.";
+pub const FORM_TEXT: &str =
+    "After Windows Hello, Bladesurge will restart Riot Client to save your session.";
+pub const RECOVER: &str = "Restore session";
+pub const SAVE_SESSION: &str = "Save session";
+pub const DEAD: &str = "Dead session";
+pub const SIGN_IN: &str = "Sign in";
 pub const WAITS: &str = "Bladesurge waits";
 /// The text before the first step, while the switch looks at the processes.
 const CHECKS: &str = "Bladesurge checks Riot Client";
@@ -264,6 +271,9 @@ const GESTURE: &str = "Use your Windows Hello gesture";
 pub fn work_step(step: Option<WorkStep>) -> String {
     match step {
         None => CHECKS.to_owned(),
+        Some(WorkStep::Manual(ManualStep::Notice(_))) => "Windows Hello starts in".to_owned(),
+        Some(WorkStep::Manual(_)) => "Bladesurge waits for the sign-in".to_owned(),
+        Some(WorkStep::Reopening(_)) => "Riot Client reopens".to_owned(),
         Some(WorkStep::Save(SaveStep::ClosingClient | SaveStep::WaitingForExit)) => {
             "Riot Client closes".to_owned()
         }
@@ -284,11 +294,12 @@ pub fn work_step(step: Option<WorkStep>) -> String {
 pub fn save_step_number(step: Option<WorkStep>) -> usize {
     match step {
         Some(WorkStep::Save(step)) => match step {
-            SaveStep::ClosingClient | SaveStep::WaitingForExit => 1,
-            SaveStep::ReadingFiles => 2,
-            SaveStep::UnlockPrompt { .. } => 3,
+            SaveStep::UnlockPrompt { .. } => 1,
+            SaveStep::ClosingClient | SaveStep::WaitingForExit => 2,
+            SaveStep::ReadingFiles => 3,
             SaveStep::Writing => STEP_COUNT,
         },
+        Some(WorkStep::Reopening(_)) => STEP_COUNT,
         _ => 0,
     }
 }
@@ -452,14 +463,146 @@ pub fn remove_question(name: &str) -> Message {
     )
 }
 
+pub fn saving(work: &Work, step: Option<WorkStep>) -> Option<Message> {
+    let hide = button("Hide", Action::Close);
+    let recovery = matches!(work, Work::Recover { .. });
+    Some(match step {
+        Some(WorkStep::Manual(ManualStep::SecondFactor(_))) => Message::new(
+            "Complete your sign-in",
+            "Approve the request in Riot Client. Bladesurge will check the account when you finish.",
+            &[CANCEL],
+        ),
+        Some(WorkStep::Manual(ManualStep::Notice(_))) => Message::new(
+            "Your sign-in is complete",
+            "After Windows Hello, Bladesurge will restart Riot Client to save your session.",
+            &[CANCEL],
+        ),
+        Some(WorkStep::Manual(ManualStep::SignIn(_))) | None if recovery => Message::new(
+            format!("The session of {} is dead", work.account()),
+            "Sign in to Riot Client with \u{201c}Stay signed in\u{201d}. Bladesurge then saves the new session.",
+            &[CANCEL],
+        ),
+        Some(WorkStep::Reopening(saved)) => Message::new(
+            "Riot Client reopens",
+            if saved {
+                "Bladesurge saved your session. Riot Client opens now. This can take a moment."
+            } else {
+                "Bladesurge did not save your session. Riot Client opens now. This can take a moment."
+            },
+            &[hide],
+        ),
+        Some(WorkStep::Save(SaveStep::Writing | SaveStep::ReadingFiles)) => Message::new(
+            "Saving your session",
+            "Riot Client closed. Bladesurge will reopen it after the save.",
+            &[hide],
+        ),
+        // The text about a restart shows only after the close starts. At the
+        // gesture, the client stays open and the user can still cancel.
+        Some(WorkStep::Save(SaveStep::ClosingClient | SaveStep::WaitingForExit)) if recovery => {
+            Message::new(
+                "Restarting Riot Client",
+                "Bladesurge will save your session and reopen Riot Client.",
+                &[hide],
+            )
+        }
+        _ => return None,
+    })
+}
+
+/// The text of a save that worked, and of the launch result that follows.
+fn restart_result(restart: &Restart) -> Message {
+    let launch = match restart.result {
+        Reopen::Failed => "Riot Client did not reopen.",
+        Reopen::Started(_) | Reopen::NotAttempted => "Riot Client is open again.",
+    };
+    match &restart.save {
+        Ok((name, kind)) => {
+            let saved = saved(&name.0, *kind);
+            if restart.is_good() {
+                let text = match restart.game {
+                    Some(game) => format!(
+                        "Bladesurge saved your session. Riot Client is open at {}. Press Play.",
+                        game_name(game)
+                    ),
+                    None => format!("{saved}. Riot Client is open again."),
+                };
+                return Message::new(
+                    "Your session is ready",
+                    text,
+                    &[button("Done", Action::Close)],
+                );
+            }
+            if restart.result == Reopen::Started(SignInResult::DeadSession) {
+                // Riot Client asks for the sign-in again. A new check would
+                // show the same: the user must sign in again.
+                Message::problem(
+                    SAVED,
+                    format!(
+                        "{saved}. Riot Client asks for the sign-in again. Use Sign in on the account row."
+                    ),
+                    &[CLOSE],
+                )
+            } else if restart.result == Reopen::Failed {
+                Message::problem(
+                    SAVED,
+                    format!("{saved}. {launch} You can try to open it again."),
+                    &[button("Open client", Action::TryAgain), CLOSE],
+                )
+            } else {
+                Message::problem(
+                    SAVED,
+                    format!(
+                        "{saved}. Bladesurge could not check the sign-in. Check Riot Client before you try again."
+                    ),
+                    &[button("Check again", Action::TryAgain), CLOSE],
+                )
+            }
+        }
+        Err(error) => Message::problem(
+            NOT_SAVED,
+            format!("{error} Your saved accounts did not change. {launch}"),
+            &[TRY_AGAIN, CLOSE],
+        ),
+    }
+}
+
+const SAVED: &str = "Session saved";
+const NOT_SAVED: &str = "Session not saved";
+
 /// The message for a change of the list that is not good.
 pub fn work_problem(work: &Work, end: &WorkEnd) -> Message {
     let title = match work {
         Work::Add(_) => "The account is not saved",
+        Work::Check(..) => "Check Riot Client",
+        Work::Recover { .. } => NOT_SAVED,
         Work::Rename { .. } => "The name did not change",
         Work::Remove(_) => "The account is not removed",
     };
     match end {
+        WorkEnd::Finished(WorkResult::Restart(result)) => restart_result(result),
+        WorkEnd::Failed(WorkError::Manual(ManualError::WrongAccount)) => Message::problem(
+            format!("This is not {}", work.account()),
+            format!(
+                "Riot Client is signed in to a different account. Sign in to {}.",
+                work.account()
+            ),
+            &[TRY_AGAIN, CANCEL],
+        ),
+        WorkEnd::Failed(WorkError::Manual(ManualError::Timeout)) => Message::problem(
+            "The wait ended",
+            "Riot Client is open. Bladesurge did not save a new session.",
+            &[button(SIGN_IN, Action::TryAgain), CLOSE],
+        ),
+        WorkEnd::Failed(WorkError::Manual(ManualError::Cancelled)) => Message::new(
+            "Sign-in cancelled",
+            "Your saved accounts did not change.",
+            &[CLOSE],
+        ),
+        WorkEnd::Failed(WorkError::NoClient) => Message::problem(
+            "Could not find Riot Client",
+            "Check your installation. Then try again.",
+            &[TRY_AGAIN, CLOSE],
+        ),
         WorkEnd::Failed(WorkError::Busy) => busy(),
         WorkEnd::Failed(WorkError::Save { error, close_began }) => {
             save_error(title, error, *close_began)
@@ -496,6 +639,11 @@ fn account_error(title: &'static str, error: &AccountError) -> Message {
 
 fn save_error(title: &'static str, error: &SaveError, close_began: bool) -> Message {
     match error {
+        SaveError::QuitNotConfirmed | SaveError::ClientStillRuns => Message::problem(
+            "Could not confirm the close",
+            "Bladesurge did not save your session. Check whether Riot Client is still open.",
+            &[TRY_AGAIN, CLOSE],
+        ),
         SaveError::NotSignedIn | SaveError::ClientNotRunning => Message::problem(
             "No account is signed in",
             "Sign in to Riot Client with “Stay signed in”. Then try again.",
@@ -516,11 +664,14 @@ fn save_error(title: &'static str, error: &SaveError, close_began: bool) -> Mess
             "Sign out of Riot Client. Then sign in with “Stay signed in”, and try again.",
             &[TRY_AGAIN, CANCEL],
         ),
-        SaveError::Cancelled => Message::problem(
-            "The unlock was cancelled",
-            "Nothing is saved, and Riot Client is closed. Start Riot Client. It signs in again. Then add the account.",
-            &[CLOSE],
+        SaveError::Cancelled if !close_began => Message::problem(
+            "You cancelled the unlock",
+            "Riot Client is open. Bladesurge did not save this session.",
+            &[TRY_AGAIN, CLOSE],
         ),
+        SaveError::SessionNotRenewed => {
+            Message::problem(NOT_SAVED, error.to_string(), &[TRY_AGAIN, CLOSE])
+        }
         SaveError::Vault(VaultError::HelloUnavailable) if !close_began => no_hello(),
         // Riot Client is closed, so the same save cannot start again.
         other => {
@@ -770,6 +921,7 @@ mod tests {
             SaveError::NameInUse,
             SaveError::QuitNotConfirmed,
             SaveError::VaultChanged,
+            SaveError::SessionNotRenewed,
         ] {
             ends.extend(save(error));
         }
@@ -808,5 +960,263 @@ mod tests {
             saved("Main#EUW", SaveKind::Replaced),
             "Main#EUW has a new session"
         );
+    }
+
+    // ------------------------------------------------ the recovery
+
+    const LEFT: Duration = Duration::from_secs(30);
+
+    fn recover() -> Work {
+        Work::Recover {
+            name: "Main#EUW".to_owned(),
+            game: Game::Valorant,
+            record: crate::work::Expired {
+                id: bladesurge_core::vault::AccountId::from_bytes([1; 16]),
+                expected: std::sync::Arc::new(
+                    bladesurge_core::riot::api::Puuid::parse("synthetic-puuid").expect("a PUUID"),
+                ),
+            },
+        }
+    }
+
+    fn is_way_out(button: &Button) -> bool {
+        matches!(button.action, Action::Close | Action::Cancel)
+    }
+
+    fn assert_complete(message: &Message, what: &str) {
+        assert!(
+            !message.title.is_empty() && !message.title.ends_with('.'),
+            "{what}"
+        );
+        assert!(message.text.ends_with('.'), "{what}: {}", message.text);
+        assert!((1..=2).contains(&message.actions.len()), "{what}");
+        assert!(message.actions.iter().any(is_way_out), "{what}");
+    }
+
+    #[test]
+    fn the_steps_of_a_recovery_use_the_texts_of_the_design() {
+        let manual = |step| work_step(Some(WorkStep::Manual(step)));
+        assert_eq!(
+            manual(ManualStep::SignIn(LEFT)),
+            "Bladesurge waits for the sign-in"
+        );
+        assert_eq!(
+            manual(ManualStep::SecondFactor(LEFT)),
+            "Bladesurge waits for the sign-in"
+        );
+        assert_eq!(work_step(None), "Bladesurge checks Riot Client");
+        assert_eq!(
+            work_step(Some(WorkStep::Reopening(true))),
+            "Riot Client reopens"
+        );
+        assert_eq!(
+            work_step(Some(WorkStep::Save(SaveStep::ClosingClient))),
+            "Riot Client closes"
+        );
+        assert_eq!(
+            work_step(Some(WorkStep::Save(SaveStep::Writing))),
+            "Bladesurge saves the vault"
+        );
+        assert_eq!(
+            FORM_TEXT,
+            "After Windows Hello, Bladesurge will restart Riot Client to save your session."
+        );
+    }
+
+    #[test]
+    fn each_step_of_a_recovery_has_a_title_a_text_and_a_way_out() {
+        let work = recover();
+        let manual = |step| Some(WorkStep::Manual(step));
+        for step in [
+            None,
+            manual(ManualStep::SignIn(LEFT)),
+            manual(ManualStep::SecondFactor(LEFT)),
+            manual(ManualStep::Notice(LEFT)),
+            Some(WorkStep::Save(SaveStep::ClosingClient)),
+            Some(WorkStep::Save(SaveStep::WaitingForExit)),
+            Some(WorkStep::Save(SaveStep::ReadingFiles)),
+            Some(WorkStep::Save(SaveStep::Writing)),
+            Some(WorkStep::Reopening(true)),
+            Some(WorkStep::Reopening(false)),
+        ] {
+            let message = saving(&work, step).unwrap_or_else(|| panic!("{step:?}"));
+            assert_complete(&message, &format!("{step:?}"));
+            assert!(!message.is_problem, "{step:?}");
+        }
+    }
+
+    #[test]
+    fn the_sign_in_wait_is_the_dead_session_screen_of_the_design() {
+        let message = saving(&recover(), None).expect("message");
+        assert_eq!(message.title, "The session of Main#EUW is dead");
+        assert_eq!(
+            message.text,
+            "Sign in to Riot Client with \u{201c}Stay signed in\u{201d}. Bladesurge then saves the new session."
+        );
+        assert_eq!(message.actions, vec![CANCEL]);
+        let notice = saving(&recover(), Some(WorkStep::Manual(ManualStep::Notice(LEFT))));
+        let notice = notice.expect("message");
+        assert_eq!(notice.title, "Your sign-in is complete");
+        assert_eq!(notice.actions, vec![CANCEL]);
+    }
+
+    #[test]
+    fn the_restart_text_comes_only_after_the_close_starts() {
+        let work = recover();
+        let prompt = Some(WorkStep::Save(SaveStep::UnlockPrompt { prompt: 1, of: 1 }));
+        assert_eq!(saving(&work, prompt), None, "the client is still open");
+        for step in [SaveStep::ClosingClient, SaveStep::WaitingForExit] {
+            let message = saving(&work, Some(WorkStep::Save(step))).expect("message");
+            assert_eq!(message.title, "Restarting Riot Client");
+        }
+        // A save of a new account shows its form until the files change.
+        let add = Work::Add("Alt#EUW".to_owned());
+        assert_eq!(
+            saving(&add, Some(WorkStep::Save(SaveStep::ClosingClient))),
+            None
+        );
+    }
+
+    fn restart(save: crate::work::SaveResult, result: Reopen, game: Option<Game>) -> WorkEnd {
+        WorkEnd::Finished(WorkResult::Restart(Restart::synthetic(save, result, game)))
+    }
+
+    fn named(kind: SaveKind) -> crate::work::SaveResult {
+        Ok((crate::work::HiddenName("Main#EUW".to_owned()), kind))
+    }
+
+    #[test]
+    fn each_end_of_a_recovery_has_a_title_a_text_and_a_way_out() {
+        let reopens = [
+            Reopen::NotAttempted,
+            Reopen::Failed,
+            Reopen::Started(SignInResult::SignedIn),
+            Reopen::Started(SignInResult::OtherAccount),
+            Reopen::Started(SignInResult::DeadSession),
+            Reopen::Started(SignInResult::NotKnown),
+        ];
+        let errors = [
+            SaveError::Cancelled,
+            SaveError::NoSessionInFile,
+            SaveError::SessionNotRenewed,
+            SaveError::QuitNotConfirmed,
+            SaveError::Vault(VaultError::Damaged),
+        ];
+        let mut ends = vec![
+            WorkEnd::Failed(WorkError::Manual(ManualError::WrongAccount)),
+            WorkEnd::Failed(WorkError::Manual(ManualError::Timeout)),
+            WorkEnd::Failed(WorkError::Manual(ManualError::Cancelled)),
+            WorkEnd::Failed(WorkError::NoClient),
+        ];
+        for result in reopens {
+            for game in [None, Some(Game::Lol)] {
+                for kind in [SaveKind::Added, SaveKind::Replaced] {
+                    ends.push(restart(named(kind), result, game));
+                }
+                for error in errors {
+                    ends.push(restart(Err(error), result, game));
+                }
+            }
+        }
+        for work in [recover(), Work::Add("Alt#EUW".to_owned())] {
+            for end in &ends {
+                let message = work_problem(&work, end);
+                assert_complete(&message, &format!("{end:?}"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_save_after_the_close_shows_its_reason() {
+        for error in [
+            SaveError::SessionNotRenewed,
+            SaveError::NoSessionInFile,
+            SaveError::Cancelled,
+            SaveError::Vault(VaultError::Damaged),
+        ] {
+            for result in [
+                Reopen::Failed,
+                Reopen::Started(SignInResult::DeadSession),
+                Reopen::Started(SignInResult::SignedIn),
+            ] {
+                let end = restart(Err(error), result, Some(Game::Valorant));
+                let message = work_problem(&recover(), &end);
+                assert_eq!(message.title, "Session not saved");
+                assert!(message.text.contains(&error.to_string()), "{error:?}");
+                assert_eq!(message.actions, vec![TRY_AGAIN, CLOSE]);
+                assert!(message.is_problem);
+            }
+        }
+    }
+
+    #[test]
+    fn a_save_that_worked_tells_what_it_did_with_the_name() {
+        for (kind, text) in [
+            (SaveKind::Added, "Main#EUW is saved."),
+            (SaveKind::Replaced, "Main#EUW has a new session."),
+        ] {
+            for result in [Reopen::Failed, Reopen::Started(SignInResult::NotKnown)] {
+                let end = restart(named(kind), result, None);
+                let message = work_problem(&Work::Add("Alt#EUW".to_owned()), &end);
+                assert_eq!(message.title, "Session saved");
+                assert!(message.text.starts_with(text), "{}", message.text);
+            }
+        }
+    }
+
+    #[test]
+    fn the_new_core_error_has_its_own_message() {
+        let error = SaveError::SessionNotRenewed;
+        for close_began in [false, true] {
+            let end = WorkEnd::Failed(WorkError::Save { error, close_began });
+            let message = work_problem(&recover(), &end);
+            assert_eq!(message.title, "Session not saved");
+            assert_eq!(message.text, error.to_string());
+            assert_eq!(message.actions, vec![TRY_AGAIN, CLOSE]);
+        }
+    }
+
+    #[test]
+    fn a_cancel_of_the_unlock_before_the_close_uses_the_text_of_the_design() {
+        let end = WorkEnd::Failed(WorkError::Save {
+            error: SaveError::Cancelled,
+            close_began: false,
+        });
+        let message = work_problem(&Work::Add("Alt#EUW".to_owned()), &end);
+        assert_eq!(message.title, "You cancelled the unlock");
+        assert_eq!(
+            message.text,
+            "Riot Client is open. Bladesurge did not save this session."
+        );
+        assert_eq!(message.actions, vec![TRY_AGAIN, CLOSE]);
+    }
+
+    #[test]
+    fn a_saved_recovery_that_ends_at_the_sign_in_again_has_only_a_close() {
+        for game in [None, Some(Game::Valorant)] {
+            let end = restart(
+                named(SaveKind::Replaced),
+                Reopen::Started(SignInResult::DeadSession),
+                game,
+            );
+            let message = work_problem(&recover(), &end);
+            assert_eq!(message.title, "Session saved");
+            assert_eq!(
+                message.text,
+                "Main#EUW has a new session. Riot Client asks for the sign-in again. Use Sign in on the account row."
+            );
+            assert_eq!(message.actions, vec![CLOSE]);
+            assert!(message.is_problem);
+        }
+    }
+
+    #[test]
+    fn the_reopen_step_tells_if_the_save_worked() {
+        let work = recover();
+        let yes = saving(&work, Some(WorkStep::Reopening(true))).expect("message");
+        let no = saving(&work, Some(WorkStep::Reopening(false))).expect("message");
+        assert!(yes.text.starts_with("Bladesurge saved your session."));
+        assert!(no.text.starts_with("Bladesurge did not save your session."));
+        assert_eq!(yes.title, no.title);
     }
 }

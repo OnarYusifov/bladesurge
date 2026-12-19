@@ -197,14 +197,30 @@ All process names, phase names and times are data (rule 10 of #1).
 
 **Save** (the active account goes into the vault):
 
-1. Make sure that the vault index is readable, that no game and no LoL client runs, and that Riot Client is signed in.
+1. Make sure that the vault is readable, that no game and no LoL client runs, and that Riot Client is signed in. Make sure that the program of Riot Client exists for the restart.
 2. Read the identity of the active account from the local API. Make sure that the sign-in is kept (section 4).
-3. Examine the processes again. Then close Riot Client cleanly and wait (section 8).
-4. Make sure that the session file holds a session (section 3). If not, tell Onar to sign in with "Stay signed in". If the `id_token` names a different account, stop.
-5. Read the files of section 2. Then ask for the unlock. The unlock comes last.
-6. Encrypt the files into the vault record of the account. A record with the same PUUID is replaced.
+3. Ask for the unlock. A cancel leaves Riot Client open and changes nothing. The first save makes the vault and can need two gestures.
+4. Examine the vault file, the record, the processes and the identity again. If one changed during the gesture, stop.
+5. Close Riot Client cleanly and wait (section 8).
+6. Make sure that the session file holds a session (section 3) and names the account. If the `id_token` names a different account, stop.
+7. Encrypt the files into the vault record of the account. A record with the same PUUID is replaced. Erase the key and the session data.
+8. Start Riot Client again and examine the result (section 10). After an Add account, it opens at the home screen.
 
-This is the sequence of the save command of #9. It has no question and no forced stop: with a game or the LoL client open, it stops. The switch has the question of section 8 and the forced stop.
+The unlock comes before the close since #15. Thus a cancelled gesture closes nothing. The key stays in memory only from the gesture to the end of the write.
+
+After a confirmed close, each failure keeps the old vault, erases the temporary data and starts Riot Client again. The app reports the result of the save and the result of the restart separately. If the close is not confirmed, the app does not start a second client.
+
+The save has no question and no forced stop: with a game or the LoL client open, it stops. The switch has the question of section 8 and the forced stop.
+
+**Recovery** (the saved session of the selected account is dead, #15):
+
+1. The switch ends with a dead session (section 10). The key and the session data are erased. Only the identifier of the record and the PUUID stay in memory.
+2. Riot Client stays at the sign-in. Onar signs in by hand with "Stay signed in". The app only reads the state. A prompt for a second factor continues the wait. The wait has a maximum of 10 minutes.
+3. A different account stops the recovery. Nothing changes.
+4. The app shows a notice for 10 seconds. A cancel leaves Riot Client open and saves nothing.
+5. The save sequence above runs. It replaces only the record of the selected account.
+6. The session file must be new. If its bytes are the same as the dead record, the app does not save it. This occurs when Onar signs in without "Stay signed in". If Riot Client tells that it does not keep the sign-in, the app examines this before the close, and nothing closes.
+7. Riot Client starts again at the selected game. Onar presses Play.
 
 **Restore** (an account comes out of the vault):
 

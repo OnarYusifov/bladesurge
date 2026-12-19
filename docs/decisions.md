@@ -9,6 +9,22 @@ Onar authorized the agent in this session to review and rebase merge each new PR
 This lets the agent continue in dependency order. Keep one PR for each issue.
 Onar controls releases and tests with live accounts. See #1.
 
+## Recovery (2026-12-19, #15)
+
+A review of the first version found defects. Onar approved the plan for the corrections in #15.
+
+| Topic | Decision | Reason |
+|---|---|---|
+| The same session file (#15) | In a recovery, the app does not save a session file with the same bytes as the dead record. Before the close, this applies when Riot Client tells that it does not keep the sign-in. After the close, it applies always | A sign-in without "Stay signed in" leaves the dead copy in the file. The app must not save it again and report a success. |
+| The button `Sign in` (#15) | The button starts the switch again. The app answers "yes" to the question about the sign-in by itself only if the session file names the account of the dead record. In each other case, the question shows | The file then holds the refused session of the same account, and the switch restores that account. A session of a different account is never removed without the question. |
+| The dead mark (#15) | The mark keeps the PUUID of the dead record in the memory of the app, until the recovery or a quit | The check of the row above needs it. The PUUID does not go into a log or a file. |
+| The dead mark at a quit (#15) | The mark is only in the memory of the app. It goes away at a quit | The vault needs no new field. The next switch finds the dead session again. |
+| Quit during the restart (#15) | "Quit" is on while Riot Client reopens | The vault and the session files do not change at that time. |
+| `Open client` (#15) | If Riot Client runs already, the app starts nothing and examines the sign-in | The app never starts a second client. |
+| The wait for the sign-in (#15) | The wait has a maximum of 10 minutes. It continues if Riot Client closes and opens again | Riot Client can restart during a sign-in. |
+| The cancel (#15) | "Cancel" works during the wait and the notice. During the gesture, Onar cancels in the prompt of Windows Hello | The app cannot close the prompt of Windows. |
+| The command `--save-active` (#15) | It restarts Riot Client after the save, and it stops with no change if it cannot find the program | The command and the popup use the same save. |
+
 ## Visual review (2026-12-19, #31)
 
 | Topic | Decision | Reason |
@@ -197,7 +213,7 @@ The report fields and the update helper still need review before production use.
 | The forced stop (#10) | If a client process still runs after the clean close and the wait, the app stops it by force. It never stops Vanguard and never stops a game | Without it, one process that hangs stops each switch. |
 | An open game (#10) | Onar closes the game by hand. The app waits a maximum of 3 minutes, then it stops the switch. This replaces the question of #6 for a game. The question stays for the LoL client | An app that closes a game can cost a match. |
 | The first real switch (#10) | A command runs it: `--switch "<name>" lol` or `val`. Only Onar runs it | The popup has no accounts before #12. The command closes Riot Client and changes the account. |
-| A dead session (#10) | The app tells Onar and stops. Riot Client stays at the sign-in | The full flow is #15. |
+| A dead session (#10) | The app tells Onar and stops. Riot Client stays at the sign-in. The recovery of #15 replaced this on 2026-12-19 | The full flow is #15. |
 | The active account is not in the vault (#10) | The switch stops. It does not add accounts | The app must not lose a session, and a new account needs a name. |
 | Riot Client does not accept the session in its file (#10) | The app waits 5 seconds, then it asks. After a "yes", it removes the session and does not save it. A record in the vault stays | Without the question, a session is lost when Riot Client is only slow. With a stop and no question, a dead session blocks each switch. |
 | The merge of the PR of #10 | Onar does the test with two real accounts. If it passes, Claude merges the PR | Onar gave this instruction for this PR. The rule that Onar merges all other PRs stays. |

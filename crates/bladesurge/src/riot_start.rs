@@ -68,6 +68,10 @@ impl ClientStarter for RiotClientStarter {
         self.program().map(|_| ()).map_err(|_| NOT_STARTED)
     }
 
+    fn start_home(&self) -> Result<(), StartError> {
+        create_detached(&self.program().map_err(|_| NOT_STARTED)?, &[])
+    }
+
     fn start(&self, game: Game, args: &[String]) -> Result<(), StartError> {
         // The core gives the arguments. The game only selects them there.
         let _ = game;

@@ -4,9 +4,14 @@
 //! switch change it. The model also tells what the view must do with the
 //! popup: keep it open, or close it.
 
+use bladesurge_core::riot::launch::{ManualError, SignInResult};
+use bladesurge_core::riot::save::{Reopen, SaveStep};
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use bladesurge_core::accounts::is_valid_name;
+use bladesurge_core::riot::api::Puuid;
 use bladesurge_core::riot::config::RiotConfig;
 use bladesurge_core::riot::launch::Game;
 use bladesurge_core::riot::prompts::Question;
@@ -55,6 +60,7 @@ pub enum WorkEnd {
 /// debug text goes into the log, so no variant shows a name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SwitchEvent {
+    Expired(crate::work::Expired),
     /// A step starts.
     Step(SwitchStep),
     /// A game is open. The time is the time that is left.
@@ -205,6 +211,11 @@ pub enum TrayState {
 #[derive(Clone, Debug)]
 pub struct PopupModel {
     accounts: Accounts,
+    expired: Option<crate::work::Expired>,
+    /// The accounts that have a dead session, with the game that the user
+    /// selected and the account of the dead record. The mark lives until the
+    /// app quits.
+    dead: HashMap<String, (Game, Arc<Puuid>)>,
     pub preferences: Preferences,
     pub checks: Checks,
     screen: Screen,
@@ -220,6 +231,8 @@ impl Default for PopupModel {
     fn default() -> Self {
         Self {
             accounts: Accounts::Names(Vec::new()),
+            expired: None,
+            dead: HashMap::new(),
             preferences: {
                 let mut values = Preferences::default();
                 values.setup_complete = true;
@@ -347,6 +360,9 @@ impl PopupModel {
 
     /// Put the accounts of the vault into the list.
     pub fn set_accounts(&mut self, accounts: Accounts) {
+        if let Accounts::Names(names) = &accounts {
+            self.dead.retain(|name, _| names.contains(name));
+        }
         self.accounts = accounts;
         self.menu = None;
         self.focus = None;
@@ -373,6 +389,7 @@ impl PopupModel {
     }
 
     fn run(&mut self, target: Target) -> Target {
+        self.expired = None;
         self.screen = Screen::Running(target.clone(), None);
         self.task_runs = true;
         self.menu = None;
@@ -518,6 +535,49 @@ impl PopupModel {
         Some(self.run_work(work))
     }
 
+    pub fn dead_game(&self, name: &str) -> Option<Game> {
+        self.dead.get(name).map(|(game, _)| *game)
+    }
+
+    /// The account of the dead record that the mark of this row keeps. The
+    /// caller must not log it.
+    pub fn dead_owner(&self, name: &str) -> Option<Arc<Puuid>> {
+        self.dead.get(name).map(|(_, owner)| Arc::clone(owner))
+    }
+
+    pub fn begin_recovery(&mut self) -> Option<Work> {
+        let record = self.expired.take()?;
+        let Screen::Problem(target, SwitchEnd::Finished(outcome)) = &self.screen else {
+            return None;
+        };
+        if outcome.sign_in != SignInResult::DeadSession {
+            return None;
+        }
+        let owner = Arc::clone(&record.expected);
+        let work = Work::Recover {
+            name: target.account.clone(),
+            game: target.game,
+            record,
+        };
+        self.dead
+            .insert(target.account.clone(), (target.game, owner));
+        Some(self.run_work(work))
+    }
+
+    pub fn can_cancel_recovery(&self) -> bool {
+        matches!(
+            self.screen,
+            Screen::Working(Work::Recover { .. }, None | Some(WorkStep::Manual(_)))
+        )
+    }
+
+    pub fn cancel_recovery(&mut self) {
+        if self.can_cancel_recovery() {
+            self.screen = Screen::List;
+            self.focus = None;
+        }
+    }
+
     fn run_work(&mut self, work: Work) -> Work {
         self.screen = Screen::Working(work.clone(), None);
         self.task_runs = true;
@@ -530,10 +590,17 @@ impl PopupModel {
         if self.task_runs {
             return None;
         }
-        let Screen::WorkProblem(work, _) = &self.screen else {
+        let Screen::WorkProblem(work, end) = &self.screen else {
             return None;
         };
-        let work = work.clone();
+        let work = match end {
+            WorkEnd::Finished(WorkResult::Restart(result))
+                if matches!(result.result, Reopen::Failed) || result.saved() =>
+            {
+                Work::Check(Box::new(work.clone()), result.clone())
+            }
+            _ => work.clone(),
+        };
         Some(self.run_work(work))
     }
 
@@ -542,9 +609,50 @@ impl PopupModel {
         let Screen::Working(work, _) = &self.screen else {
             return;
         };
+        let work = if let Work::Check(previous, _) = work {
+            previous.as_ref()
+        } else {
+            work
+        };
         self.screen = match end {
-            WorkEnd::Finished(WorkResult::Saved(name, kind)) => Screen::Saved(name.0, kind),
-            WorkEnd::Finished(WorkResult::Renamed | WorkResult::Removed) => Screen::List,
+            WorkEnd::Finished(WorkResult::Saved(name, kind)) => {
+                self.dead.remove(&name.0);
+                Screen::Saved(name.0, kind)
+            }
+            WorkEnd::Failed(WorkError::Manual(ManualError::Cancelled)) => Screen::List,
+            WorkEnd::Finished(WorkResult::Restart(ref restart)) => {
+                // A save that ends at the sign-in again keeps the mark: the
+                // session is still dead for Riot Client.
+                if restart.saved() && restart.result != Reopen::Started(SignInResult::DeadSession) {
+                    self.dead.remove(work.account());
+                }
+                // A save that worked, with Riot Client signed in again, is a
+                // good end. It closes like the other good ends. All other
+                // results stay until the user answers.
+                let good = match (&restart.save, restart.game) {
+                    (Ok((name, kind)), None) if restart.is_good() => {
+                        Some(Screen::Saved(name.0.clone(), *kind))
+                    }
+                    (Ok(_), Some(game)) if restart.is_good() => Some(Screen::Done(Target {
+                        account: work.account().to_owned(),
+                        game,
+                    })),
+                    _ => None,
+                };
+                match good {
+                    Some(screen) => screen,
+                    None => Screen::WorkProblem(work.clone(), end),
+                }
+            }
+            WorkEnd::Finished(WorkResult::Renamed) => {
+                if let Work::Rename { from, to } = work
+                    && let Some(game) = self.dead.remove(from)
+                {
+                    self.dead.insert(to.clone(), game);
+                }
+                Screen::List
+            }
+            WorkEnd::Finished(WorkResult::Removed) => Screen::List,
             end => Screen::WorkProblem(work.clone(), end),
         };
     }
@@ -564,13 +672,31 @@ impl PopupModel {
             Screen::Waiting(target, _) | Screen::Asking(target, _) | Screen::Problem(target, _) => {
                 Header::Target(target)
             }
+            // The wait for the sign-in is the restore. The save starts at the
+            // gesture.
+            Screen::Working(Work::Recover { .. }, None | Some(WorkStep::Manual(_))) => {
+                Header::Title(ui_text::RECOVER)
+            }
+            Screen::Working(Work::Recover { .. } | Work::Check(..), _)
+            | Screen::Working(
+                _,
+                Some(
+                    WorkStep::Reopening(_)
+                    | WorkStep::Save(SaveStep::ReadingFiles | SaveStep::Writing),
+                ),
+            ) => Header::Title(ui_text::SAVE_SESSION),
             Screen::Adding(_) | Screen::Working(Work::Add(_), _) => {
                 Header::Title(ui_text::ADD_ACCOUNT)
             }
             Screen::Setup(page) => Header::Title(ui_text::page_title(*page)),
             Screen::Removing(_) => Header::Title(ui_text::REMOVE_ACCOUNT),
-            Screen::WorkProblem(work, _) => Header::Title(match work {
+            Screen::WorkProblem(work, end) => Header::Title(match work {
                 Work::Add(_) => ui_text::ADD_ACCOUNT,
+                Work::Recover { .. } if matches!(end, WorkEnd::Failed(WorkError::Manual(_))) => {
+                    ui_text::RECOVER
+                }
+                Work::Recover { .. } => ui_text::SAVE_SESSION,
+                Work::Check(..) => ui_text::SAVE_SESSION,
                 Work::Rename { .. } => ui_text::RENAME_ACCOUNT,
                 Work::Remove(_) => ui_text::REMOVE_ACCOUNT,
             }),
@@ -595,8 +721,17 @@ impl PopupModel {
             self.end_work(end);
             return;
         }
+        if let SwitchEvent::Expired(record) = event {
+            self.expired = Some(record);
+            return;
+        }
         if let SwitchEvent::WorkStep(step) = event {
             if let Screen::Working(_, now) = &mut self.screen {
+                if std::mem::discriminant(&step)
+                    != std::mem::discriminant(&now.unwrap_or(WorkStep::Unlock))
+                {
+                    self.focus = None;
+                }
                 *now = Some(step);
             }
             return;
@@ -611,7 +746,10 @@ impl PopupModel {
             SwitchEvent::Step(step) => Screen::Running(target, Some(step)),
             SwitchEvent::Wait(left) => Screen::Waiting(target, left),
             SwitchEvent::Ask(question) => Screen::Asking(target, question),
-            SwitchEvent::End(_) | SwitchEvent::WorkStep(_) | SwitchEvent::WorkEnd(_) => return,
+            SwitchEvent::Expired(_)
+            | SwitchEvent::End(_)
+            | SwitchEvent::WorkStep(_)
+            | SwitchEvent::WorkEnd(_) => return,
         };
         // A new look at the time keeps the focus. A new screen does not.
         if !(was_waiting && matches!(self.screen, Screen::Waiting(..))) {
@@ -627,6 +765,7 @@ impl PopupModel {
         self.screen = if ui_text::is_quiet_end(&end) {
             Screen::List
         } else if ui_text::is_good_end(&end) {
+            self.dead.remove(&target.account);
             Screen::Done(target)
         } else {
             Screen::Problem(target, end)
@@ -736,6 +875,10 @@ impl PopupModel {
             | Screen::Asking(..)
             | Screen::Waiting(..)
             | Screen::WorkProblem(..) => TrayState::Attention,
+            // The app waits for the user to sign in. The user must act.
+            Screen::Working(Work::Recover { .. }, Some(WorkStep::Manual(_))) => {
+                TrayState::Attention
+            }
             Screen::Running(..) | Screen::Working(..) => TrayState::Busy,
             _ => TrayState::Normal,
         }
@@ -750,11 +893,11 @@ impl PopupModel {
             Screen::Problem(target, end) => Some(ui_text::problem(end, &target.account)),
             Screen::Removing(name) => Some(ui_text::remove_question(name)),
             Screen::WorkProblem(work, end) => Some(ui_text::work_problem(work, end)),
+            Screen::Working(work, step) => ui_text::saving(work, *step),
             Screen::Running(..)
             | Screen::Done(_)
             | Screen::Adding(_)
             | Screen::Renaming { .. }
-            | Screen::Working(..)
             | Screen::Saved(..) => None,
             Screen::List => match &self.accounts {
                 Accounts::Names(names) if names.is_empty() => Some(ui_text::no_accounts()),
@@ -795,9 +938,11 @@ impl PopupModel {
         } else if self.can_start()
             && let Accounts::Names(names) = &self.accounts
         {
-            for row in 0..names.len() {
+            for (row, name) in names.iter().enumerate() {
                 for game in [Game::Lol, Game::Valorant] {
-                    if self.checks.games.available(game) {
+                    if self.checks.games.available(game)
+                        && self.dead_game(name).is_none_or(|selected| selected == game)
+                    {
                         controls.push(Focus::Game(row, game));
                     }
                 }
@@ -826,7 +971,7 @@ impl PopupModel {
         };
         let next = controls[(at + 1) % controls.len()];
         let previous = controls[(at + last) % controls.len()];
-        self.focus = Some(match (controls[at], direction) {
+        let candidate = match (controls[at], direction) {
             (_, Move::Next) => next,
             (_, Move::Previous) => previous,
             (Focus::Game(row, Game::Lol), Move::Left) => Focus::Menu(row),
@@ -879,6 +1024,17 @@ impl PopupModel {
             (Focus::Add | Focus::Settings | Focus::Quit, Move::Down) => Focus::Close,
             (_, Move::Down | Move::Right) => next,
             (_, Move::Up | Move::Left) => previous,
+        };
+        self.focus = Some(if controls.contains(&candidate) {
+            candidate
+        } else if let Focus::Game(row, _) = candidate {
+            controls
+                .iter()
+                .copied()
+                .find(|f| matches!(f,Focus::Game(i,_) if *i==row))
+                .unwrap_or(Focus::Menu(row))
+        } else {
+            controls[at]
         });
     }
 }
@@ -887,9 +1043,10 @@ impl PopupModel {
 mod tests {
     use super::*;
     use crate::work::HiddenName;
-    use bladesurge_core::riot::launch::SignInResult;
+    use bladesurge_core::riot::launch::ManualStep;
     use bladesurge_core::riot::save::{SaveError, SaveStep};
     use bladesurge_core::riot::switch::{OutgoingSave, SwitchError};
+    use bladesurge_core::vault::AccountId;
 
     fn list() -> PopupModel {
         let mut model = PopupModel::default();
@@ -1398,5 +1555,524 @@ mod tests {
         assert_eq!(model.actions()[0].action, Action::AddAccount);
         model.open_form();
         assert!(matches!(model.screen(), Screen::Adding(_)));
+    }
+
+    // ------------------------------------------------ the recovery
+
+    fn record() -> crate::work::Expired {
+        crate::work::Expired {
+            id: AccountId::from_bytes([1; 16]),
+            expected: Arc::new(Puuid::parse("synthetic-puuid").expect("a good PUUID")),
+        }
+    }
+
+    fn dead_end() -> SwitchEvent {
+        SwitchEvent::End(SwitchEnd::Finished(SwitchOutcome {
+            sign_in: SignInResult::DeadSession,
+            outgoing: OutgoingSave::Saved,
+            forced_stop: false,
+        }))
+    }
+
+    /// A switch that ended with a dead session, with its record.
+    fn dead_switch() -> PopupModel {
+        let mut model = running();
+        model.apply(SwitchEvent::Expired(record()));
+        model.apply(dead_end());
+        model
+    }
+
+    /// A recovery that waits for the sign-in.
+    fn recovering() -> PopupModel {
+        let mut model = dead_switch();
+        assert!(model.begin_recovery().is_some());
+        model
+    }
+
+    fn manual(step: ManualStep) -> SwitchEvent {
+        SwitchEvent::WorkStep(WorkStep::Manual(step))
+    }
+
+    const LEFT: Duration = Duration::from_secs(30);
+
+    #[test]
+    fn a_recovery_starts_only_after_a_dead_session_with_a_record() {
+        // No record.
+        let mut model = running();
+        model.apply(dead_end());
+        assert!(matches!(model.screen(), Screen::Problem(..)));
+        assert_eq!(model.begin_recovery(), None);
+        assert_eq!(model.dead_game("Smurf#TR"), None);
+
+        // A record, but another result.
+        let mut model = running();
+        model.apply(SwitchEvent::Expired(record()));
+        model.apply(SwitchEvent::End(SwitchEnd::Finished(SwitchOutcome {
+            sign_in: SignInResult::OtherAccount,
+            outgoing: OutgoingSave::Saved,
+            forced_stop: false,
+        })));
+        assert_eq!(model.begin_recovery(), None);
+        assert_eq!(model.dead_game("Smurf#TR"), None);
+
+        // A record and a dead session.
+        let mut model = dead_switch();
+        let work = model.begin_recovery().expect("work");
+        assert!(matches!(
+            &work,
+            Work::Recover { name, game: Game::Valorant, .. } if name == "Smurf#TR"
+        ));
+        assert!(matches!(
+            model.screen(),
+            Screen::Working(Work::Recover { .. }, None)
+        ));
+        assert_eq!(model.dead_game("Smurf#TR"), Some(Game::Valorant));
+        assert!(!model.can_start());
+        // The model gives the record only one time.
+        assert_eq!(model.begin_recovery(), None);
+    }
+
+    #[test]
+    fn a_new_switch_drops_the_old_record() {
+        let mut model = running();
+        model.apply(SwitchEvent::Expired(record()));
+        model.apply(failed(SwitchError::Cancelled));
+        assert!(model.try_again().is_some());
+        model.apply(dead_end());
+        assert_eq!(
+            model.begin_recovery(),
+            None,
+            "the record was for the old run"
+        );
+    }
+
+    #[test]
+    fn the_user_can_cancel_a_recovery_only_before_the_gesture() {
+        let mut model = recovering();
+        assert!(model.can_cancel_recovery(), "before the first step");
+        for step in [
+            ManualStep::SignIn(LEFT),
+            ManualStep::SecondFactor(LEFT),
+            ManualStep::Notice(LEFT),
+        ] {
+            model.apply(manual(step));
+            assert!(model.can_cancel_recovery(), "{step:?}");
+        }
+        for step in [
+            WorkStep::Save(SaveStep::UnlockPrompt { prompt: 1, of: 1 }),
+            WorkStep::Save(SaveStep::ClosingClient),
+            WorkStep::Save(SaveStep::Writing),
+            WorkStep::Reopening(true),
+        ] {
+            model.apply(SwitchEvent::WorkStep(step));
+            assert!(!model.can_cancel_recovery(), "{step:?}");
+            model.cancel_recovery();
+            assert!(matches!(model.screen(), Screen::Working(..)), "{step:?}");
+        }
+    }
+
+    #[test]
+    fn a_cancel_of_a_recovery_keeps_the_dead_mark() {
+        let mut model = recovering();
+        model.apply(manual(ManualStep::SignIn(LEFT)));
+        model.cancel_recovery();
+        assert_eq!(model.screen(), &Screen::List);
+        assert_eq!(model.tray_state(), TrayState::Normal);
+        assert_eq!(model.dead_game("Smurf#TR"), Some(Game::Valorant));
+        assert!(!model.can_start(), "the thread has not ended");
+        // A late step does not bring the screen back.
+        model.apply(manual(ManualStep::SignIn(LEFT)));
+        assert_eq!(model.screen(), &Screen::List);
+        model.apply(ended(WorkEnd::Failed(WorkError::Manual(
+            ManualError::Cancelled,
+        ))));
+        assert_eq!(model.screen(), &Screen::List);
+        assert!(model.can_start());
+        assert_eq!(model.dead_game("Smurf#TR"), Some(Game::Valorant));
+        // The sign-in button of the row starts the switch with the same game.
+        assert!(model.start("Smurf#TR", Game::Valorant).is_some());
+    }
+
+    fn restart_end(
+        save: crate::work::SaveResult,
+        result: Reopen,
+        game: Option<Game>,
+    ) -> SwitchEvent {
+        ended(WorkEnd::Finished(WorkResult::Restart(
+            crate::work::Restart::synthetic(save, result, game),
+        )))
+    }
+
+    fn saved_ok(kind: SaveKind) -> crate::work::SaveResult {
+        Ok((HiddenName("Smurf#TR".to_owned()), kind))
+    }
+
+    #[test]
+    fn a_retry_after_a_restart_never_saves_a_second_time() {
+        let signed_in = Reopen::Started(SignInResult::SignedIn);
+        // A save that worked, with a result that is not good.
+        for result in [
+            Reopen::Failed,
+            Reopen::Started(SignInResult::NotKnown),
+            Reopen::Started(SignInResult::OtherAccount),
+            Reopen::Started(SignInResult::DeadSession),
+        ] {
+            let mut model = recovering();
+            model.apply(restart_end(
+                saved_ok(SaveKind::Replaced),
+                result,
+                Some(Game::Valorant),
+            ));
+            assert!(
+                matches!(model.screen(), Screen::WorkProblem(..)),
+                "{result:?}"
+            );
+            assert_eq!(model.tray_state(), TrayState::Attention);
+            let work = model.try_work_again().expect("work");
+            assert!(matches!(work, Work::Check(..)), "{result:?}");
+        }
+        // A failed save, and Riot Client did not reopen: only open it again.
+        let mut model = recovering();
+        model.apply(restart_end(
+            Err(SaveError::SessionNotRenewed),
+            Reopen::Failed,
+            Some(Game::Valorant),
+        ));
+        assert!(matches!(model.try_work_again(), Some(Work::Check(..))));
+        // A failed save with a client that runs: wait for a new sign-in.
+        let mut model = recovering();
+        model.apply(restart_end(
+            Err(SaveError::SessionNotRenewed),
+            Reopen::Started(SignInResult::DeadSession),
+            Some(Game::Valorant),
+        ));
+        assert!(matches!(model.try_work_again(), Some(Work::Recover { .. })));
+        // A saved Add that did not sign in: check, never add again.
+        let mut model = list();
+        model.open_form();
+        model.set_name("Alt#EUW");
+        assert!(model.submit().is_some());
+        model.apply(restart_end(
+            saved_ok(SaveKind::Added),
+            Reopen::Started(SignInResult::NotKnown),
+            None,
+        ));
+        let work = model.try_work_again().expect("work");
+        let Work::Check(previous, restart) = work else {
+            panic!("a check");
+        };
+        assert_eq!(*previous, Work::Add("Alt#EUW".to_owned()));
+        assert!(restart.saved());
+        // The check ends well: the same result as a good save.
+        model.apply(restart_end(saved_ok(SaveKind::Added), signed_in, None));
+        assert!(
+            matches!(model.screen(), Screen::Saved(name, SaveKind::Added) if name == "Smurf#TR")
+        );
+    }
+
+    #[test]
+    fn a_recovery_that_ended_well_closes_like_a_good_save() {
+        let mut model = recovering();
+        model.apply(restart_end(
+            saved_ok(SaveKind::Replaced),
+            Reopen::Started(SignInResult::SignedIn),
+            Some(Game::Valorant),
+        ));
+        assert!(matches!(model.screen(), Screen::Done(target)
+                if target.account == "Smurf#TR" && target.game == Game::Valorant));
+        assert_eq!(model.tray_state(), TrayState::Normal, "no red dot");
+        assert_eq!(model.dead_game("Smurf#TR"), None, "the mark is gone");
+        assert!(model.can_start());
+        // The popup closes this screen at once, when nobody looks.
+        assert!(!model.popup_closed());
+        assert_eq!(model.screen(), &Screen::List);
+    }
+
+    #[test]
+    fn an_error_or_a_partial_result_of_a_recovery_stays() {
+        let ends = [
+            restart_end(
+                Err(SaveError::SessionNotRenewed),
+                Reopen::Started(SignInResult::SignedIn),
+                Some(Game::Valorant),
+            ),
+            restart_end(
+                saved_ok(SaveKind::Replaced),
+                Reopen::Failed,
+                Some(Game::Valorant),
+            ),
+            ended(WorkEnd::Failed(WorkError::Manual(
+                ManualError::WrongAccount,
+            ))),
+            ended(WorkEnd::Failed(WorkError::Manual(ManualError::Timeout))),
+            save_failed(SaveError::Cancelled),
+        ];
+        for end in ends {
+            let mut model = recovering();
+            model.apply(end.clone());
+            assert!(matches!(model.screen(), Screen::WorkProblem(..)), "{end:?}");
+            assert_eq!(model.tray_state(), TrayState::Attention, "{end:?}");
+        }
+    }
+
+    #[test]
+    fn the_dead_mark_follows_the_account_through_the_list() {
+        let mut model = recovering();
+        model.apply(manual(ManualStep::SignIn(LEFT)));
+        model.cancel_recovery();
+        model.apply(ended(WorkEnd::Failed(WorkError::Manual(
+            ManualError::Cancelled,
+        ))));
+        // A rename moves the mark.
+        model.open_menu(1);
+        model.choose(MenuItem::Rename);
+        model.set_name("Second#TR");
+        assert!(matches!(model.submit(), Some(Work::Rename { .. })));
+        model.apply(ended(WorkEnd::Finished(WorkResult::Renamed)));
+        model.set_accounts(Accounts::Names(vec![
+            "Main#EUW".to_owned(),
+            "Second#TR".to_owned(),
+        ]));
+        assert_eq!(model.dead_game("Second#TR"), Some(Game::Valorant));
+        assert_eq!(model.dead_game("Smurf#TR"), None);
+        // A list that has the account keeps the mark. A list without it
+        // drops the mark.
+        model.set_accounts(Accounts::Unreadable(VaultError::Damaged));
+        assert_eq!(model.dead_game("Second#TR"), Some(Game::Valorant));
+        model.set_accounts(Accounts::Names(vec!["Main#EUW".to_owned()]));
+        assert_eq!(model.dead_game("Second#TR"), None);
+    }
+
+    #[test]
+    fn a_remove_drops_the_dead_mark() {
+        let mut model = recovering();
+        model.cancel_recovery();
+        model.apply(ended(WorkEnd::Failed(WorkError::Manual(
+            ManualError::Cancelled,
+        ))));
+        model.open_menu(1);
+        model.choose(MenuItem::Remove);
+        assert!(matches!(model.submit(), Some(Work::Remove(_))));
+        model.apply(ended(WorkEnd::Finished(WorkResult::Removed)));
+        model.set_accounts(Accounts::Names(vec!["Main#EUW".to_owned()]));
+        assert_eq!(model.dead_game("Smurf#TR"), None);
+    }
+
+    #[test]
+    fn the_tray_icon_asks_for_the_user_while_the_app_waits_for_a_sign_in() {
+        let mut model = recovering();
+        assert_eq!(model.tray_state(), TrayState::Busy, "before the first step");
+        for step in [
+            ManualStep::SignIn(LEFT),
+            ManualStep::SecondFactor(LEFT),
+            ManualStep::Notice(LEFT),
+        ] {
+            model.apply(manual(step));
+            assert_eq!(model.tray_state(), TrayState::Attention, "{step:?}");
+        }
+        for step in [
+            WorkStep::Save(SaveStep::UnlockPrompt { prompt: 1, of: 1 }),
+            WorkStep::Save(SaveStep::ClosingClient),
+            WorkStep::Save(SaveStep::Writing),
+            WorkStep::Reopening(true),
+        ] {
+            model.apply(SwitchEvent::WorkStep(step));
+            assert_eq!(model.tray_state(), TrayState::Busy, "{step:?}");
+        }
+        // Another change that waits for a gesture is only busy.
+        let mut other = list();
+        other.open_form();
+        other.set_name("Alt#EUW");
+        other.submit();
+        other.apply(SwitchEvent::WorkStep(WorkStep::Unlock));
+        assert_eq!(other.tray_state(), TrayState::Busy);
+    }
+
+    #[test]
+    fn the_app_can_quit_during_the_wait_and_the_reopen() {
+        let mut model = recovering();
+        for (step, can_quit) in [
+            (WorkStep::Manual(ManualStep::SignIn(LEFT)), true),
+            (WorkStep::Manual(ManualStep::Notice(LEFT)), true),
+            (
+                WorkStep::Save(SaveStep::UnlockPrompt { prompt: 1, of: 1 }),
+                true,
+            ),
+            (WorkStep::Save(SaveStep::ClosingClient), false),
+            (WorkStep::Save(SaveStep::WaitingForExit), false),
+            (WorkStep::Save(SaveStep::ReadingFiles), false),
+            (WorkStep::Save(SaveStep::Writing), false),
+            (WorkStep::Reopening(true), true),
+        ] {
+            model.apply(SwitchEvent::WorkStep(step));
+            assert_eq!(model.can_quit(), can_quit, "{step:?}");
+        }
+    }
+
+    /// A model that has the dead mark for `Smurf#TR`, with no thread.
+    fn marked() -> PopupModel {
+        let mut model = recovering();
+        model.apply(manual(ManualStep::SignIn(LEFT)));
+        model.cancel_recovery();
+        model.apply(ended(WorkEnd::Failed(WorkError::Manual(
+            ManualError::Cancelled,
+        ))));
+        model
+    }
+
+    fn owner_of(model: &PopupModel, name: &str) -> Option<String> {
+        model
+            .dead_owner(name)
+            .map(|owner| owner.expose().to_owned())
+    }
+
+    #[test]
+    fn the_dead_mark_keeps_the_account_of_the_record() {
+        let model = marked();
+        assert_eq!(
+            owner_of(&model, "Smurf#TR").as_deref(),
+            Some("synthetic-puuid")
+        );
+        assert_eq!(owner_of(&model, "Main#EUW"), None);
+        // The debug text of the model does not show the value.
+        assert!(!format!("{model:?}").contains("synthetic-puuid"));
+    }
+
+    #[test]
+    fn the_owner_follows_a_rename_and_goes_with_the_mark() {
+        // A rename.
+        let mut model = marked();
+        model.open_menu(1);
+        model.choose(MenuItem::Rename);
+        model.set_name("Second#TR");
+        assert!(model.submit().is_some());
+        model.apply(ended(WorkEnd::Finished(WorkResult::Renamed)));
+        assert_eq!(owner_of(&model, "Smurf#TR"), None);
+        assert_eq!(
+            owner_of(&model, "Second#TR").as_deref(),
+            Some("synthetic-puuid")
+        );
+        // A remove.
+        let mut model = marked();
+        model.open_menu(1);
+        model.choose(MenuItem::Remove);
+        assert!(model.submit().is_some());
+        model.apply(ended(WorkEnd::Finished(WorkResult::Removed)));
+        model.set_accounts(Accounts::Names(vec!["Main#EUW".to_owned()]));
+        assert_eq!(owner_of(&model, "Smurf#TR"), None);
+        // A list without the account.
+        let mut model = marked();
+        model.set_accounts(Accounts::Names(vec!["Main#EUW".to_owned()]));
+        assert_eq!(owner_of(&model, "Smurf#TR"), None);
+        // A good end of the recovery.
+        let mut model = recovering();
+        model.apply(restart_end(
+            saved_ok(SaveKind::Replaced),
+            Reopen::Started(SignInResult::SignedIn),
+            Some(Game::Valorant),
+        ));
+        assert_eq!(owner_of(&model, "Smurf#TR"), None);
+    }
+
+    #[test]
+    fn a_good_switch_of_another_row_leaves_the_mark_and_answers_nothing() {
+        let mut model = marked();
+        let target = model.start("Main#EUW", Game::Lol).expect("target");
+        assert_eq!(target.account, "Main#EUW");
+        model.apply(SwitchEvent::End(SwitchEnd::Finished(SwitchOutcome {
+            sign_in: SignInResult::SignedIn,
+            outgoing: OutgoingSave::Saved,
+            forced_stop: false,
+        })));
+        assert!(matches!(model.screen(), Screen::Done(_)));
+        assert_eq!(model.dead_game("Smurf#TR"), Some(Game::Valorant));
+        assert!(model.dead_owner("Smurf#TR").is_some());
+        // The question of a later switch shows: the model never answers.
+        model.popup_closed();
+        model.start("Smurf#TR", Game::Valorant).expect("target");
+        model.apply(SwitchEvent::Ask(Question::SessionDead));
+        assert!(matches!(model.screen(), Screen::Asking(..)));
+    }
+
+    #[test]
+    fn a_saved_recovery_that_ends_at_the_sign_in_keeps_the_mark() {
+        let mut model = recovering();
+        model.apply(restart_end(
+            saved_ok(SaveKind::Replaced),
+            Reopen::Started(SignInResult::DeadSession),
+            Some(Game::Valorant),
+        ));
+        assert!(matches!(model.screen(), Screen::WorkProblem(..)));
+        assert_eq!(model.dead_game("Smurf#TR"), Some(Game::Valorant));
+        assert!(model.dead_owner("Smurf#TR").is_some());
+        // Other saved results drop the mark, as before.
+        for result in [
+            Reopen::Failed,
+            Reopen::NotAttempted,
+            Reopen::Started(SignInResult::NotKnown),
+            Reopen::Started(SignInResult::OtherAccount),
+        ] {
+            let mut model = recovering();
+            model.apply(restart_end(
+                saved_ok(SaveKind::Replaced),
+                result,
+                Some(Game::Valorant),
+            ));
+            assert_eq!(model.dead_game("Smurf#TR"), None, "{result:?}");
+        }
+    }
+
+    fn title(model: &PopupModel) -> &'static str {
+        match model.header() {
+            Header::Title(text) => text,
+            Header::App | Header::Target(_) => "",
+        }
+    }
+
+    #[test]
+    fn the_header_of_a_recovery_changes_at_the_gesture() {
+        let mut model = recovering();
+        assert_eq!(title(&model), ui_text::RECOVER, "before the first step");
+        for step in [
+            ManualStep::SignIn(LEFT),
+            ManualStep::SecondFactor(LEFT),
+            ManualStep::Notice(LEFT),
+        ] {
+            model.apply(manual(step));
+            assert_eq!(title(&model), ui_text::RECOVER, "{step:?}");
+        }
+        for step in [
+            WorkStep::Save(SaveStep::UnlockPrompt { prompt: 1, of: 1 }),
+            WorkStep::Save(SaveStep::ClosingClient),
+            WorkStep::Save(SaveStep::Writing),
+            WorkStep::Reopening(true),
+        ] {
+            model.apply(SwitchEvent::WorkStep(step));
+            assert_eq!(title(&model), ui_text::SAVE_SESSION, "{step:?}");
+        }
+    }
+
+    #[test]
+    fn the_header_of_a_recovery_problem_follows_the_failure() {
+        for error in [
+            WorkError::Manual(ManualError::WrongAccount),
+            WorkError::Manual(ManualError::Timeout),
+        ] {
+            let mut model = recovering();
+            model.apply(ended(WorkEnd::Failed(error)));
+            assert_eq!(title(&model), ui_text::RECOVER, "{error:?}");
+        }
+        for end in [
+            save_failed(SaveError::Cancelled),
+            restart_end(
+                saved_ok(SaveKind::Replaced),
+                Reopen::Failed,
+                Some(Game::Valorant),
+            ),
+        ] {
+            let mut model = recovering();
+            model.apply(end.clone());
+            assert_eq!(title(&model), ui_text::SAVE_SESSION, "{end:?}");
+        }
     }
 }

@@ -4,8 +4,11 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use bladesurge_core::riot::api::Puuid;
+use bladesurge_core::riot::launch::ManualStep;
 use bladesurge_core::riot::prompts::SwitchPrompts;
 use bladesurge_core::riot::switch::{SwitchObserver, SwitchOutcome};
 use futures::StreamExt;
@@ -34,8 +37,12 @@ use crate::work::{Work, WorkError, WorkResult, WorkStep};
 pub type RunSwitch =
     fn(&Target, &dyn SwitchPrompts, &dyn SwitchObserver) -> Result<SwitchOutcome, RunError>;
 
+/// The function that tells if the main session file names an account. The
+/// switch uses it to answer the dead-session question by itself.
+pub type NamesAccount = fn(&Puuid) -> bool;
+
 /// The function that changes the account list. It blocks.
-pub type RunWork = fn(&Work, &dyn Fn(WorkStep)) -> Result<WorkResult, WorkError>;
+pub type RunWork = fn(&Work, &dyn Fn(WorkStep), &dyn Fn() -> bool) -> Result<WorkResult, WorkError>;
 
 /// The work behind the popup. The preview has a synthetic one.
 #[derive(Clone, Copy)]
@@ -44,6 +51,8 @@ pub struct Backend {
     pub accounts: fn() -> Accounts,
     /// Run a switch.
     pub switch: RunSwitch,
+    /// Tell if the main session file names an account.
+    pub names_account: NamesAccount,
     /// Add, rename or remove an account.
     pub work: RunWork,
 }
@@ -57,6 +66,7 @@ pub struct AppState {
     model: PopupModel,
     store: Option<Store>,
     task: Option<SwitchTask>,
+    cancel_work: Arc<AtomicBool>,
     gate: Arc<QuitGate>,
     popup: Option<WindowHandle<PopupView>>,
     /// GPUI makes the window now, and no handle exists.
@@ -69,6 +79,23 @@ pub struct AppState {
     icon_rect: Option<tray_icon::Rect>,
     /// The number of the last good result. An old timer closes nothing.
     results: u64,
+    manual_log: ManualLog,
+}
+
+/// Decides which events go into the log. The wait for a sign-in sends one
+/// event each second, so only a new kind of that step is logged.
+#[derive(Debug, Default)]
+struct ManualLog(Option<std::mem::Discriminant<ManualStep>>);
+
+impl ManualLog {
+    fn should_log(&mut self, event: &SwitchEvent) -> bool {
+        let SwitchEvent::WorkStep(WorkStep::Manual(step)) = event else {
+            self.0 = None;
+            return true;
+        };
+        let kind = std::mem::discriminant(step);
+        self.0.replace(kind) != Some(kind)
+    }
 }
 
 impl AppState {
@@ -80,6 +107,7 @@ impl AppState {
             model: PopupModel::default(),
             store: None,
             task: None,
+            cancel_work: Arc::default(),
             gate: Arc::default(),
             popup: None,
             is_opening: false,
@@ -88,6 +116,7 @@ impl AppState {
             pressed_at: None,
             icon_rect: None,
             results: 0,
+            manual_log: ManualLog::default(),
         }
     }
 
@@ -197,7 +226,10 @@ fn act(action: Action, cx: &mut App) {
             refresh_tray(cx);
         }
         Action::Cancel => {
-            if state.model.cancel()
+            if state.model.can_cancel_recovery() {
+                state.cancel_work.store(true, Ordering::SeqCst);
+                state.model.cancel_recovery();
+            } else if state.model.cancel()
                 && let Some(task) = &state.task
             {
                 task.cancel();
@@ -321,7 +353,16 @@ fn run(target: Target, cx: &mut App) {
     let state = cx.global_mut::<AppState>();
     let gate = Arc::clone(&state.gate);
     let switch = state.backend.switch;
-    state.task = Some(switch_task::start(target, gate, sender, switch));
+    let names_account = state.backend.names_account;
+    let dead_owner = state.model.dead_owner(&target.account);
+    state.task = Some(switch_task::start(
+        target,
+        dead_owner,
+        names_account,
+        gate,
+        sender,
+        switch,
+    ));
     use_events(events, cx);
 }
 
@@ -330,7 +371,12 @@ fn run_work(work: Work, cx: &mut App) {
     let (sender, events) = mpsc::unbounded();
     let state = cx.global_mut::<AppState>();
     let gate = Arc::clone(&state.gate);
-    switch_task::start_work(work, gate, sender, state.backend.work);
+    state.cancel_work = Arc::default();
+    let cancelled = Arc::clone(&state.cancel_work);
+    let run = state.backend.work;
+    switch_task::start_work(work, gate, sender, move |work, step| {
+        run(work, step, &|| cancelled.load(Ordering::SeqCst))
+    });
     use_events(events, cx);
 }
 
@@ -346,13 +392,23 @@ fn use_events(mut events: mpsc::UnboundedReceiver<SwitchEvent>, cx: &mut App) {
 
 fn use_event(event: SwitchEvent, cx: &mut App) {
     // The log gets the kind of the event and no account name.
-    log(&format!("switch: {event:?}"));
+    let state = cx.global_mut::<AppState>();
+    if state.manual_log.should_log(&event) {
+        log(&format!("switch: {event:?}"));
+    }
     let is_work_end = matches!(event, SwitchEvent::WorkEnd(_));
     let is_end = is_work_end || matches!(event, SwitchEvent::End(_));
     let state = cx.global_mut::<AppState>();
     state.model.apply(event);
     if is_end {
         state.task = None;
+    }
+    if is_end
+        && !is_work_end
+        && let Some(recovery) = state.model.begin_recovery()
+    {
+        run_work(recovery, cx);
+        return;
     }
     if is_work_end {
         // Read the names again, also after an error: the vault tells what is
@@ -785,5 +841,25 @@ mod tests {
         let base = Instant::now();
         assert!(!should_open(None, Some(base), ms(base, 100)));
         assert!(should_open(None, Some(base), ms(base, 2000)));
+    }
+
+    #[test]
+    fn the_log_gets_a_manual_step_only_when_its_kind_changes() {
+        use bladesurge_core::riot::launch::ManualStep;
+        let step = |step| SwitchEvent::WorkStep(WorkStep::Manual(step));
+        let second = |seconds| Duration::from_secs(seconds);
+        let mut log = ManualLog::default();
+        assert!(log.should_log(&step(ManualStep::SignIn(second(60)))));
+        for left in (50..60).rev() {
+            assert!(!log.should_log(&step(ManualStep::SignIn(second(left)))));
+        }
+        assert!(log.should_log(&step(ManualStep::SecondFactor(second(40)))));
+        assert!(!log.should_log(&step(ManualStep::SecondFactor(second(39)))));
+        assert!(log.should_log(&step(ManualStep::SignIn(second(38)))));
+        assert!(log.should_log(&step(ManualStep::Notice(second(10)))));
+        assert!(!log.should_log(&step(ManualStep::Notice(second(9)))));
+        // Another event is always logged, and it ends the run of one kind.
+        assert!(log.should_log(&SwitchEvent::WorkStep(WorkStep::Unlock)));
+        assert!(log.should_log(&step(ManualStep::Notice(second(8)))));
     }
 }

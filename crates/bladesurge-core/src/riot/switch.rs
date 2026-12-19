@@ -93,6 +93,8 @@ pub enum SwitchStep {
 pub trait SwitchObserver {
     /// A step starts.
     fn step(&self, step: SwitchStep);
+    /// Pass only the identity to the recovery wait. No key or session remains.
+    fn expired(&self, _id: AccountId, _expected: Puuid) {}
 }
 
 /// An observer that does nothing.
@@ -508,6 +510,9 @@ pub fn switch_account<K: KeySource, S: VaultStore>(
         },
         &selected_puuid,
     );
+    if sign_in == SignInResult::DeadSession {
+        deps.observer.expired(selected_id, selected_puuid);
+    }
     Ok(SwitchOutcome {
         sign_in,
         outgoing,

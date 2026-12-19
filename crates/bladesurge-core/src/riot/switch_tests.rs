@@ -1597,6 +1597,32 @@ fn a_sign_in_prompt_that_stays_is_a_dead_session() {
 }
 
 #[test]
+fn a_dead_session_calls_expired_with_the_selected_record_at_the_end() {
+    let (sim, vault) = world();
+    *sim.signin.borrow_mut() = [(SessionKind::NeedsCredentials, String::new())].into();
+    let outcome = run(&sim, &vault, NAME_B).expect("switch");
+    assert_eq!(outcome.sign_in, SignInResult::DeadSession);
+    let id_of_b = vault
+        .read_index()
+        .expect("index")
+        .into_iter()
+        .find(|row| row.name == NAME_B)
+        .expect("row")
+        .id;
+    assert_eq!(*sim.expired.borrow(), [(id_of_b, B.to_owned())]);
+    // The callback comes last. The vault is not unlocked after the start.
+    let events = sim.events();
+    assert_eq!(events.last().map(String::as_str), Some("expired"));
+    let start = events.iter().position(|e| e == "start").expect("start");
+    let last_unlock = events.iter().rposition(|e| e == "unlock").expect("unlock");
+    assert!(last_unlock < start);
+    // Another result does not call it.
+    let (sim, vault) = world();
+    run(&sim, &vault, NAME_B).expect("switch");
+    assert!(sim.expired.borrow().is_empty());
+}
+
+#[test]
 fn a_short_sign_in_prompt_that_becomes_authenticated_is_a_success() {
     let (sim, vault) = world();
     *sim.signin.borrow_mut() = [

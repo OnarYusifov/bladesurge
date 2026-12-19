@@ -1,39 +1,21 @@
-//! The save of the active account into the vault.
+//! Save the active account only after the user approves the unlock.
 //!
-//! [`save_active`] runs the full sequence. The order of the steps is part of
-//! the safety of the save:
-//!
-//! 1. Examine the name.
-//! 2. Read the index of the vault. A damaged vault stops the save here, before
-//!    any close.
-//! 3. Refuse while a game or a LoL client process runs.
-//! 4. Read the lockfile and make sure that Riot Client runs.
-//! 5. Examine the sign-in state, and read the PUUID. If Riot Client tells that
-//!    it does not keep the sign-in, the session file decides: it must hold a
-//!    session of the same account.
-//! 6. Read the process list again. A game or a LoL client that started in the
-//!    meantime stops the save.
-//! 7. Close Riot Client with the clean close, and wait for the exit. If the
-//!    close call gets no answer (a closed connection or a timeout), the save
-//!    waits as usual. It continues only if no client process runs and the
-//!    lockfile is gone.
-//! 8. Read the session files. A session of a different account stops the save.
-//! 9. Unlock the vault. This step is the last one before the write, so the
-//!    gesture of Windows Hello comes only when the save can succeed.
-//! 10. Add or replace the record, and write the vault.
-//!
-//! Before step 7 no call changes anything. After a failure in steps 8 to 10
-//! the vault file is unchanged. For the first save, it can hold the new empty
-//! vault.
+//! Check the account and the game state before and after the gesture.
+//! Keep a first vault in memory until its first complete write. Stop if
+//! another writer changed the vault. Only a confirmed close permits a save.
+//! Check the same bytes that will go into the vault.
 
 use std::fmt;
 
-use super::api::{ApiCall, ApiConnector, ApiError, ApiErrorKind, Puuid, SessionKind};
+use super::api::{
+    ApiCall, ApiConnector, ApiError, ApiErrorKind, Puuid, RiotClientApi, SessionKind,
+};
 use super::config::RiotConfig;
 use super::files::{self, FilesError, SessionFileSource, SessionOwner};
+use super::launch::{self, ClientStarter, Game, SignInDeps, SignInResult};
 use super::lockfile::{self, LockfileError, LockfileSource};
 use super::process::{self, Clock, ProcessError, ProcessSource, WaitResult};
-use crate::vault::{KeySource, Session, Vault, VaultError, VaultStore};
+use crate::vault::{AccountId, KeySource, Session, UnlockedVault, Vault, VaultError, VaultStore};
 
 /// The things that the save needs from the outside.
 pub struct SaveDeps<'a> {
@@ -78,6 +60,14 @@ pub enum SaveStep {
 pub trait SaveObserver {
     /// A step starts.
     fn step(&self, step: SaveStep);
+    /// The vault has closed. Only the result and the expected identity remain.
+    /// `saved` tells if the save wrote the vault.
+    fn reopening(&self, _saved: bool) {}
+    /// Tell if the user cancelled. The save looks before the gesture and
+    /// before the close. Nothing closes after a cancel.
+    fn cancelled(&self) -> bool {
+        false
+    }
 }
 
 /// An observer that does nothing.
@@ -153,6 +143,9 @@ pub enum SaveError {
     QuitNotConfirmed,
     /// A vault file appeared while the save ran.
     VaultChanged,
+    /// A recovery found the old dead session in the session file. Riot Client
+    /// saved no new session.
+    SessionNotRenewed,
 }
 
 impl fmt::Display for SaveError {
@@ -196,6 +189,9 @@ impl fmt::Display for SaveError {
             }
             Self::VaultChanged => {
                 "A vault file appeared during the save. Nothing is saved. Do the save again."
+            }
+            Self::SessionNotRenewed => {
+                "Riot Client saved no new session. Sign in again and select \"Stay signed in\"."
             }
         };
         f.write_str(text)
@@ -263,6 +259,19 @@ fn check_owner(bytes: &[u8], puuid: &Puuid, persist_login: bool) -> Result<(), S
     }
 }
 
+/// Tell if the main session file of a record has exactly these bytes.
+///
+/// The function borrows from the unlocked vault. It makes no copy.
+fn record_main_equals(unlocked: &UnlockedVault, id: &AccountId, path: &str, bytes: &[u8]) -> bool {
+    unlocked.session(id).is_some_and(|session| {
+        session
+            .files
+            .iter()
+            .find(|file| file.path.eq_ignore_ascii_case(path))
+            .is_some_and(|file| file.bytes.as_slice() == bytes)
+    })
+}
+
 /// Save the active Riot account into the vault.
 ///
 /// Read the module documentation for the order of the steps. The function
@@ -272,6 +281,114 @@ pub fn save_active<K: KeySource, S: VaultStore>(
     deps: &SaveDeps<'_>,
     vault: &Vault<K, S>,
     name: &str,
+) -> Result<SaveOutcome, SaveError> {
+    save_checked(deps, vault, name, None, &mut None)
+}
+
+/// Recovery must update exactly the record selected by the original switch.
+pub struct Recovery<'a> {
+    /// The record that the save renews.
+    pub id: AccountId,
+    /// The account that must be signed in. Its PUUID is the key of the record.
+    pub expected: &'a Puuid,
+    /// The game that Riot Client opens after the save.
+    pub game: Game,
+}
+
+/// What the app did to open Riot Client after a save.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reopen {
+    /// No confirmed close. Never start a second client.
+    NotAttempted,
+    /// The app could not open Riot Client, or a game or a LoL client runs.
+    Failed,
+    /// Riot Client runs. The value is the state of the sign-in.
+    Started(SignInResult),
+}
+
+/// The two results of a save and the restart. They are independent.
+pub struct SaveReport {
+    /// The result of the save.
+    pub save: Result<SaveOutcome, SaveError>,
+    /// The result of the restart of Riot Client.
+    pub reopen: Reopen,
+    /// The account that was signed in at the close. It is `None` if the
+    /// client did not close.
+    pub expected: Option<Puuid>,
+}
+
+/// Use the same transaction for a manual save and recovery. Let the unlocked
+/// vault and all session buffers drop before starting the client.
+pub fn save_and_reopen<K: KeySource, S: VaultStore>(
+    deps: &SaveDeps<'_>,
+    vault: &Vault<K, S>,
+    name: &str,
+    starter: &dyn ClientStarter,
+    recovery: Option<Recovery<'_>>,
+) -> SaveReport {
+    let mut closed_for = None;
+    let save = save_checked(deps, vault, name, recovery.as_ref(), &mut closed_for);
+    let Some(expected) = closed_for else {
+        return SaveReport {
+            save,
+            reopen: Reopen::NotAttempted,
+            expected: None,
+        };
+    };
+    deps.observer.reopening(save.is_ok());
+    let sign_in = SignInDeps {
+        config: deps.config,
+        lockfile: deps.lockfile,
+        processes: deps.processes,
+        api: deps.api,
+        clock: deps.clock,
+    };
+    let reopen = reopen_client(&sign_in, starter, recovery.map(|r| r.game), &expected);
+    SaveReport {
+        save,
+        reopen,
+        expected: Some(expected),
+    }
+}
+
+/// Open Riot Client after a save, and wait for the sign-in.
+///
+/// If a game or a LoL client runs, start nothing and return `Failed`. If only
+/// Riot Client runs, start nothing and wait for the sign-in. Never start a
+/// second client.
+pub fn reopen_client(
+    deps: &SignInDeps<'_>,
+    starter: &dyn ClientStarter,
+    game: Option<Game>,
+    expected: &Puuid,
+) -> Reopen {
+    let Ok(list) = deps.processes.list() else {
+        return Reopen::Failed;
+    };
+    if !process::running_games(&list, deps.config).is_empty()
+        || !process::running_lol_clients(&list, deps.config).is_empty()
+    {
+        return Reopen::Failed;
+    }
+    if !process::running_clients(&list, deps.config).is_empty() {
+        return Reopen::Started(launch::wait_for_sign_in(deps, expected));
+    }
+    let started = match game {
+        Some(game) => starter.start(game, &deps.config.launch_args(game)),
+        None => starter.start_home(),
+    };
+    match started {
+        Err(_) => Reopen::Failed,
+        Ok(()) => Reopen::Started(launch::wait_for_sign_in(deps, expected)),
+    }
+}
+
+fn save_checked<K: KeySource, S: VaultStore>(
+    deps: &SaveDeps<'_>,
+    vault: &Vault<K, S>,
+    name: &str,
+    recovery: Option<&Recovery<'_>>,
+    closed_for: &mut Option<Puuid>,
 ) -> Result<SaveOutcome, SaveError> {
     let config = deps.config;
     validate_name(name, config)?;
@@ -283,6 +400,157 @@ pub fn save_active<K: KeySource, S: VaultStore>(
         Err(error) => return Err(vault_error(error)),
     };
 
+    let snapshot = || {
+        vault
+            .store()
+            .read()
+            .map_err(|error| vault_error(error.into()))
+    };
+    let before = snapshot()?;
+    if before.is_some() != vault_exists {
+        return Err(SaveError::VaultChanged);
+    }
+    if recovery.is_some() && !vault_exists {
+        return Err(SaveError::VaultChanged);
+    }
+    let (_, expected, _) = signed_in(deps)?;
+    if recovery.is_some_and(|r| !r.expected.expose().eq_ignore_ascii_case(expected.expose())) {
+        return Err(SaveError::SessionOfOtherAccount);
+    }
+    if deps.observer.cancelled() {
+        return Err(SaveError::Cancelled);
+    }
+    deps.observer.step(SaveStep::UnlockPrompt {
+        prompt: 1,
+        of: if vault_exists { 1 } else { 2 },
+    });
+    let mut unlocked = if vault_exists {
+        vault.unlock()
+    } else {
+        vault.prepare_first_save(|| {
+            deps.observer
+                .step(SaveStep::UnlockPrompt { prompt: 2, of: 2 })
+        })
+    }
+    .map_err(vault_error)?;
+    if before != snapshot()? {
+        return Err(SaveError::VaultChanged);
+    }
+    let rows = unlocked.index();
+    let existing = rows.iter().find(|row| {
+        unlocked
+            .session(&row.id)
+            .is_some_and(|session| session.puuid.eq_ignore_ascii_case(expected.expose()))
+    });
+    if let Some(recovery) = recovery
+        && !existing.is_some_and(|row| row.id == recovery.id && row.name == name)
+    {
+        return Err(SaveError::VaultChanged);
+    }
+    if existing.is_none() && rows.iter().any(|row| row.name == name) {
+        return Err(SaveError::NameInUse);
+    }
+    let (api, puuid, persist_login) = signed_in(deps)?;
+    if !puuid.expose().eq_ignore_ascii_case(expected.expose()) {
+        return Err(SaveError::SessionOfOtherAccount);
+    }
+
+    let path = files::record_path(files::SaveRoot::RiotClientData, &config.session_file_name);
+    // A recovery must not save the dead session again. If Riot Client does
+    // not keep the sign-in, the file can still be the dead copy that the
+    // switch restored. Stop before the close.
+    if let Some(recovery) = recovery
+        && !persist_login
+        && let Some(bytes) =
+            files::read_main_file(deps.files, deps.clock, config).map_err(SaveError::Files)?
+        && record_main_equals(&unlocked, &recovery.id, &path, &bytes)
+    {
+        return Err(SaveError::StaySignedInOff);
+    }
+
+    if deps.observer.cancelled() {
+        return Err(SaveError::Cancelled);
+    }
+    // From here on, the client closes. This is the first change.
+    deps.observer.step(SaveStep::ClosingClient);
+    let quit_result = api.quit();
+    drop(api);
+    // A close of the client can cut the connection before the answer. Wait
+    // for the exit in that case, and prove the close below. Each other error
+    // stops the save at once.
+    let quit_unconfirmed = match quit_result {
+        Ok(()) => false,
+        Err(error) if matches!(error.kind, ApiErrorKind::Closed | ApiErrorKind::Timeout) => true,
+        Err(error) => return Err(SaveError::Api(error)),
+    };
+    deps.observer.step(SaveStep::WaitingForExit);
+    match process::wait_for_exit(deps.processes, deps.clock, config)
+        .map_err(SaveError::Processes)?
+    {
+        WaitResult::Exited => {}
+        WaitResult::StillRuns if quit_unconfirmed => return Err(SaveError::QuitNotConfirmed),
+        WaitResult::StillRuns => return Err(SaveError::ClientStillRuns),
+    }
+    // A clean close removes the lockfile. A crash leaves it. Without the
+    // answer of the client, the lockfile is the proof of a clean close.
+    if quit_unconfirmed && !matches!(deps.lockfile.read(), Ok(None)) {
+        return Err(SaveError::QuitNotConfirmed);
+    }
+
+    *closed_for = Some(expected);
+    deps.observer.step(SaveStep::ReadingFiles);
+    let session_files =
+        files::read_save_files(deps.files, deps.clock, config).map_err(SaveError::Files)?;
+    let main = session_files
+        .iter()
+        .find(|f| f.path.eq_ignore_ascii_case(&path))
+        .filter(|f| files::holds_session(&f.bytes))
+        .ok_or(SaveError::NoSessionInFile)?;
+    check_owner(&main.bytes, &puuid, persist_login && recovery.is_none())?;
+    // The file must be a new session. The old record stays in the vault.
+    if let Some(recovery) = recovery
+        && record_main_equals(&unlocked, &recovery.id, &path, &main.bytes)
+    {
+        return Err(SaveError::SessionNotRenewed);
+    }
+    if before != snapshot()? {
+        return Err(SaveError::VaultChanged);
+    }
+    let session = Session {
+        puuid: puuid.expose().to_owned(),
+        files: session_files,
+        saved_at: deps.clock.now_unix(),
+    };
+    let outcome = match existing {
+        Some(row) => {
+            unlocked
+                .replace(&row.id, session)
+                .map_err(SaveError::Vault)?;
+            SaveOutcome {
+                name: row.name.clone(),
+                kind: SaveKind::Replaced,
+            }
+        }
+        None => {
+            unlocked.add(name, session).map_err(SaveError::Vault)?;
+            SaveOutcome {
+                name: name.to_owned(),
+                kind: SaveKind::Added,
+            }
+        }
+    };
+
+    deps.observer.step(SaveStep::Writing);
+    vault.save(unlocked).map_err(vault_error)?;
+    Ok(outcome)
+}
+
+/// Reconnect each time. The user can change accounts or restart the client
+/// while the Windows Hello prompt is open.
+fn signed_in<'a>(
+    deps: &'a SaveDeps<'_>,
+) -> Result<(Box<dyn RiotClientApi + 'a>, Puuid, bool), SaveError> {
+    let config = deps.config;
     let processes = deps.processes.list().map_err(SaveError::Processes)?;
     if !process::running_games(&processes, config).is_empty() {
         return Err(SaveError::GameOpen);
@@ -335,100 +603,5 @@ pub fn save_active<K: KeySource, S: VaultStore>(
     }
     drop(processes);
 
-    // From here on, the client closes. This is the first change.
-    deps.observer.step(SaveStep::ClosingClient);
-    let quit_result = api.quit();
-    drop(api);
-    // A close of the client can cut the connection before the answer. Wait
-    // for the exit in that case, and prove the close below. Each other error
-    // stops the save at once.
-    let quit_unconfirmed = match quit_result {
-        Ok(()) => false,
-        Err(error) if matches!(error.kind, ApiErrorKind::Closed | ApiErrorKind::Timeout) => true,
-        Err(error) => return Err(SaveError::Api(error)),
-    };
-    deps.observer.step(SaveStep::WaitingForExit);
-    match process::wait_for_exit(deps.processes, deps.clock, config)
-        .map_err(SaveError::Processes)?
-    {
-        WaitResult::Exited => {}
-        WaitResult::StillRuns if quit_unconfirmed => return Err(SaveError::QuitNotConfirmed),
-        WaitResult::StillRuns => return Err(SaveError::ClientStillRuns),
-    }
-    // A clean close removes the lockfile. A crash leaves it. Without the
-    // answer of the client, the lockfile is the proof of a clean close.
-    if quit_unconfirmed && !matches!(deps.lockfile.read(), Ok(None)) {
-        return Err(SaveError::QuitNotConfirmed);
-    }
-
-    deps.observer.step(SaveStep::ReadingFiles);
-    let main = files::read_main_file(deps.files, deps.clock, config).map_err(SaveError::Files)?;
-    match main {
-        Some(bytes) if files::holds_session(&bytes) => {
-            check_owner(&bytes, &puuid, state.persist_login)?;
-        }
-        _ => return Err(SaveError::NoSessionInFile),
-    }
-    let session_files =
-        files::read_save_files(deps.files, deps.clock, config).map_err(SaveError::Files)?;
-
-    // The unlock comes last. A new vault needs a create and an unlock. A vault
-    // file that appeared since the first look is never replaced.
-    if !vault_exists {
-        match vault.read_index() {
-            Err(VaultError::NoVault) => {}
-            Ok(_) => return Err(SaveError::VaultChanged),
-            Err(error) => return Err(vault_error(error)),
-        }
-    }
-    let prompts = if vault_exists { 1 } else { 2 };
-    deps.observer.step(SaveStep::UnlockPrompt {
-        prompt: 1,
-        of: prompts,
-    });
-    if !vault_exists {
-        vault.create().map_err(vault_error)?;
-        deps.observer.step(SaveStep::UnlockPrompt {
-            prompt: 2,
-            of: prompts,
-        });
-    }
-    let mut unlocked = vault.unlock().map_err(vault_error)?;
-
-    let rows = unlocked.index();
-    let existing = rows.iter().find(|row| {
-        unlocked
-            .session(&row.id)
-            .is_some_and(|session| session.puuid == puuid.expose())
-    });
-    let session = Session {
-        puuid: puuid.expose().to_owned(),
-        files: session_files,
-        saved_at: deps.clock.now_unix(),
-    };
-    let outcome = match existing {
-        Some(row) => {
-            unlocked
-                .replace(&row.id, session)
-                .map_err(SaveError::Vault)?;
-            SaveOutcome {
-                name: row.name.clone(),
-                kind: SaveKind::Replaced,
-            }
-        }
-        None => {
-            if rows.iter().any(|row| row.name == name) {
-                return Err(SaveError::NameInUse);
-            }
-            unlocked.add(name, session).map_err(SaveError::Vault)?;
-            SaveOutcome {
-                name: name.to_owned(),
-                kind: SaveKind::Added,
-            }
-        }
-    };
-
-    deps.observer.step(SaveStep::Writing);
-    vault.save(unlocked).map_err(vault_error)?;
-    Ok(outcome)
+    Ok((api, puuid, state.persist_login))
 }

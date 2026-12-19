@@ -26,7 +26,8 @@ use crate::setup::Page;
 use crate::text_field::TextField;
 use crate::theme;
 use crate::ui_text::{self, Button, Message};
-use crate::work::Work;
+use crate::work::{Work, WorkStep};
+use bladesurge_core::riot::launch::ManualStep;
 
 /// The form that a text field belongs to: the row of a rename, or a new
 /// account.
@@ -185,6 +186,7 @@ impl PopupView {
             Screen::Running(target, _) => Some(target),
             _ => None,
         };
+        let dead = model.dead_game(name);
         let is_target = model.busy_account() == Some(name);
         let is_dim = !model.can_start() && !is_target;
         let has_focus = matches!(
@@ -231,11 +233,36 @@ impl PopupView {
             .when(model.can_start() && shows_button, |item| {
                 item.child(menu_button(row, has_menu, model))
             })
-            .children(
-                [Game::Lol, Game::Valorant].map(|game| {
-                    self.game_button(row, game, running.filter(|_| is_target), model, cx)
-                }),
-            )
+            .map(|item| {
+                if let Some(game) = dead {
+                    let focus = Focus::Game(row, game);
+                    let on = model.can_start() && model.checks.games.available(game);
+                    item.child(
+                        small_text(ui_text::DEAD)
+                            .text_color(rgb(theme::TEXT_ALERT))
+                            .mr(px(theme::SPACE)),
+                    )
+                    .child(
+                        button(
+                            ("sign-in", row),
+                            ui_text::SIGN_IN,
+                            Kind::Secondary,
+                            model.focus() == Some(focus),
+                            on,
+                        )
+                        .px(px(theme::SPACE_BAR))
+                        .when(on, |button| {
+                            button.on_click(move |_, _, cx| {
+                                cx.defer(move |cx| popup::activate(focus, cx))
+                            })
+                        }),
+                    )
+                } else {
+                    item.children([Game::Lol, Game::Valorant].map(|game| {
+                        self.game_button(row, game, running.filter(|_| is_target), model, cx)
+                    }))
+                }
+            })
     }
 
     fn game_button(
@@ -803,6 +830,25 @@ fn message(message: &Message, model: &PopupModel, max_height: f32) -> Div {
                 .child(message.text.clone()),
         );
     let wait = match model.screen() {
+        Screen::Working(_, step) => {
+            let left = match step {
+                Some(WorkStep::Manual(
+                    ManualStep::Notice(left)
+                    | ManualStep::SignIn(left)
+                    | ManualStep::SecondFactor(left),
+                )) => Some(*left),
+                _ => None,
+            };
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(theme::SPACE))
+                    .child(spinner())
+                    .child(div().flex_1().child(ui_text::work_step(*step)))
+                    .children(left.map(|time| small_text(ui_text::time_left(time)))),
+            )
+        }
         Screen::Setup(Page::Checking | Page::Saving) => Some(
             div()
                 .flex()
@@ -826,6 +872,7 @@ fn message(message: &Message, model: &PopupModel, max_height: f32) -> Div {
         let kind = match action.action {
             Action::Remove => Kind::Alert,
             Action::Cancel => Kind::Secondary,
+            Action::Close if matches!(model.screen(), Screen::Working(..)) => Kind::Secondary,
             _ if index == 0 => Kind::Main,
             _ => Kind::Secondary,
         };
