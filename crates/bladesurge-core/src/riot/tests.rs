@@ -969,6 +969,57 @@ fn play_that_starts_during_the_gesture_cancels_the_close() {
     }
 }
 
+/// An observer that cancels at the `n`th call of `cancelled`.
+struct CancelAt {
+    calls: std::cell::Cell<u32>,
+    at: u32,
+}
+impl SaveObserver for CancelAt {
+    fn step(&self, _step: SaveStep) {}
+    fn cancelled(&self) -> bool {
+        self.calls.set(self.calls.get() + 1);
+        self.calls.get() >= self.at
+    }
+}
+
+#[test]
+fn a_cancel_before_the_gesture_asks_for_no_unlock() {
+    let world = World::new();
+    let vault = vault_with(PUUID, NAME);
+    let before = vault_bytes(&vault);
+    let observer = CancelAt {
+        calls: Default::default(),
+        at: 1,
+    };
+    let deps = SaveDeps {
+        observer: &observer,
+        ..world.deps()
+    };
+    assert_eq!(save_active(&deps, &vault, NAME), Err(SaveError::Cancelled));
+    assert_eq!(key_calls(&vault), 0);
+    assert_eq!(world.quits(), 0);
+    assert_eq!(vault_bytes(&vault), before);
+}
+
+#[test]
+fn a_cancel_after_the_gesture_closes_nothing() {
+    let world = World::new();
+    let vault = vault_with(PUUID, NAME);
+    let before = vault_bytes(&vault);
+    let observer = CancelAt {
+        calls: Default::default(),
+        at: 2,
+    };
+    let deps = SaveDeps {
+        observer: &observer,
+        ..world.deps()
+    };
+    assert_eq!(save_active(&deps, &vault, NAME), Err(SaveError::Cancelled));
+    assert_eq!(key_calls(&vault), 1);
+    assert_eq!(world.quits(), 0);
+    assert_eq!(vault_bytes(&vault), before);
+}
+
 mod restart {
     use super::*;
     use crate::riot::launch::{ClientStarter, Game, SignInDeps, SignInResult, StartError};
@@ -1205,6 +1256,41 @@ mod restart {
     }
 
     #[test]
+    fn a_recovery_without_a_vault_closes_nothing() {
+        let world = World::new();
+        let vault = no_vault();
+        let starter = Starter::new(&world);
+        let expected = Puuid::parse(PUUID).unwrap();
+        let recovery = Recovery {
+            game: Game::Lol,
+            expected: &expected,
+            id: crate::vault::AccountId::from_bytes([0; 16]),
+        };
+        let report = save_and_reopen(&world.deps(), &vault, NAME, &starter, Some(recovery));
+        assert_eq!(report.save, Err(SaveError::VaultChanged));
+        assert_eq!(report.reopen, Reopen::NotAttempted);
+        assert_eq!(world.quits(), 0);
+        assert_eq!(key_calls(&vault), 0);
+        assert!(vault_bytes(&vault).is_none());
+    }
+
+    #[test]
+    fn a_recovery_with_an_unknown_owner_saves_nothing_even_when_the_sign_in_is_kept() {
+        // The file holds a session, but it does not name its account. A
+        // recovery needs the proof, so the old record stays.
+        let world = World::new();
+        world.put_main_file(MAIN_FILE);
+        let vault = vault_with_main(PUUID, NAME, &main_file_of(PUUID));
+        let before = vault_bytes(&vault);
+        let starter = Starter::new(&world);
+        let report = recovery_report(&world, &vault, &starter);
+        assert_eq!(report.save, Err(SaveError::SessionOwnerUnknown));
+        assert_eq!(world.quits(), 1);
+        assert_eq!(report.reopen, Reopen::Started(SignInResult::SignedIn));
+        assert_eq!(vault_bytes(&vault), before);
+    }
+
+    #[test]
     fn open_client_waits_when_only_riot_client_runs() {
         let expected = Puuid::parse(PUUID).unwrap();
         for (extra, want) in [
@@ -1305,5 +1391,92 @@ fn the_manual_wait_never_closes_on_timeout_wrong_account_or_cancel() {
     });
     assert_eq!(wait(PUUID, true), Err(ManualError::Timeout));
     assert_eq!(world.clock.slept(), world.config.manual_sign_in_wait);
+    assert_eq!(world.quits(), 0);
+}
+
+#[test]
+fn the_manual_wait_can_cancel_while_the_sign_in_is_open() {
+    use super::launch::{ManualError, ManualStep, SignInDeps, wait_for_manual_sign_in};
+    let world = World::new();
+    let deps = SignInDeps {
+        config: &world.config,
+        processes: &world.processes,
+        clock: &world.clock,
+        lockfile: &world.lockfile,
+        api: &world.connector,
+    };
+    world.script.state.set(SessionState {
+        kind: SessionKind::NeedsCredentials,
+        persist_login: false,
+    });
+    let mut shown = Vec::new();
+    let result = wait_for_manual_sign_in(&deps, &Puuid::parse(PUUID).unwrap(), |step| {
+        shown.push(step);
+        shown.len() < 3
+    });
+    assert_eq!(result, Err(ManualError::Cancelled));
+    assert!(
+        shown
+            .iter()
+            .all(|step| matches!(step, ManualStep::SignIn(_)))
+    );
+    assert_eq!(world.clock.sleeps(), 2);
+    assert_eq!(world.quits(), 0);
+}
+
+#[test]
+fn the_manual_wait_goes_on_when_riot_client_closes_and_never_closes_it() {
+    use super::launch::{ManualError, SignInDeps, wait_for_manual_sign_in};
+    let world = World::new();
+    let deps = SignInDeps {
+        config: &world.config,
+        processes: &world.processes,
+        clock: &world.clock,
+        lockfile: &world.lockfile,
+        api: &world.connector,
+    };
+    let expected = Puuid::parse(PUUID).unwrap();
+    world.script.state.set(SessionState {
+        kind: SessionKind::NeedsCredentials,
+        persist_login: false,
+    });
+    // Riot Client closes on the first look. It comes back later.
+    let mut looks = 0;
+    let result = wait_for_manual_sign_in(&deps, &expected, |_| {
+        looks += 1;
+        match looks {
+            1 => {
+                world.processes.0.borrow_mut().clear();
+                *world.lockfile.0.borrow_mut() = None;
+            }
+            3 => {
+                world.add_process(1234, "Riot Client.exe");
+                *world.lockfile.0.borrow_mut() = Some(LOCKFILE.to_owned());
+                world.script.state.set(SessionState {
+                    kind: SessionKind::Authenticated,
+                    persist_login: true,
+                });
+            }
+            _ => {}
+        }
+        true
+    });
+    assert_eq!(result, Ok(()));
+    // Riot Client that stays closed ends with a time-out.
+    let world = World::new();
+    world.processes.0.borrow_mut().clear();
+    *world.lockfile.0.borrow_mut() = None;
+    let deps = SignInDeps {
+        config: &world.config,
+        processes: &world.processes,
+        clock: &world.clock,
+        lockfile: &world.lockfile,
+        api: &world.connector,
+    };
+    assert_eq!(
+        wait_for_manual_sign_in(&deps, &expected, |_| true),
+        Err(ManualError::Timeout)
+    );
+    assert_eq!(world.script.connects.get(), 0);
     assert_eq!(world.quits(), 0);
 }

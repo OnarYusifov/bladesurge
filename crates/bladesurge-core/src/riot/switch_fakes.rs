@@ -22,7 +22,9 @@ use super::lockfile::{LockfilePassword, LockfileSource};
 use super::process::{Clock, ProcessError, ProcessInfo, ProcessSource};
 use super::prompts::{LolClientApi, PhaseError, Question, SwitchPrompts, WaitControl};
 use super::switch::{SwitchDeps, SwitchObserver, SwitchStep};
-use crate::vault::{CHALLENGE_LEN, KeySource, KeySourceError, StoreError, VaultKey, VaultStore};
+use crate::vault::{
+    AccountId, CHALLENGE_LEN, KeySource, KeySourceError, StoreError, VaultKey, VaultStore,
+};
 
 pub(crate) const LOCKFILE: &str = "Riot Client:1234:50000:synthetic-password:https";
 pub(crate) const NEW_LOCKFILE: &str = "Riot Client:2000:50001:synthetic-password:https";
@@ -123,6 +125,8 @@ pub(crate) struct Sim {
     // The time and the steps.
     pub(crate) slept: Cell<Duration>,
     pub(crate) steps: RefCell<Vec<SwitchStep>>,
+    /// The calls of `expired`: the record and the PUUID.
+    pub(crate) expired: RefCell<Vec<(AccountId, String)>>,
 }
 
 impl Sim {
@@ -176,6 +180,7 @@ impl Sim {
             wait_lefts: RefCell::new(Vec::new()),
             cancel_wait_at: Cell::new(None),
             late_cancel: Cell::new(false),
+            expired: RefCell::new(Vec::new()),
             game_leaves_at: Cell::new(None),
             key_calls: Cell::new(0),
             key_error: Cell::new(None),
@@ -542,6 +547,13 @@ impl SwitchPrompts for Sim {
 impl SwitchObserver for Sim {
     fn step(&self, step: SwitchStep) {
         self.steps.borrow_mut().push(step);
+    }
+
+    fn expired(&self, id: AccountId, expected: Puuid) {
+        self.event("expired");
+        self.expired
+            .borrow_mut()
+            .push((id, expected.expose().to_owned()));
     }
 }
 
