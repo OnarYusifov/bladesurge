@@ -94,8 +94,12 @@ pub struct RiotConfig {
     /// session is dead. Riot Client can show the prompt for a short time
     /// while it restores a session.
     pub dead_session_stable: Duration,
+    /// The maximum time to wait while the user signs in by hand.
     pub manual_sign_in_wait: Duration,
+    /// The time between two looks at the state while the user signs in.
     pub manual_sign_in_poll: Duration,
+    /// The time that the app shows the notice about the restart of Riot
+    /// Client, after a manual sign-in.
     pub restart_notice: Duration,
     /// The maximum number of files in one save.
     pub max_files: usize,

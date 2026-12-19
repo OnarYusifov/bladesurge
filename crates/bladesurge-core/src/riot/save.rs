@@ -61,7 +61,10 @@ pub trait SaveObserver {
     /// A step starts.
     fn step(&self, step: SaveStep);
     /// The vault has closed. Only the result and the expected identity remain.
+    /// `saved` tells if the save wrote the vault.
     fn reopening(&self, _saved: bool) {}
+    /// Tell if the user cancelled. The save looks before the gesture and
+    /// before the close. Nothing closes after a cancel.
     fn cancelled(&self) -> bool {
         false
     }
@@ -284,22 +287,33 @@ pub fn save_active<K: KeySource, S: VaultStore>(
 
 /// Recovery must update exactly the record selected by the original switch.
 pub struct Recovery<'a> {
+    /// The record that the save renews.
     pub id: AccountId,
+    /// The account that must be signed in. Its PUUID is the key of the record.
     pub expected: &'a Puuid,
+    /// The game that Riot Client opens after the save.
     pub game: Game,
 }
 
+/// What the app did to open Riot Client after a save.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reopen {
     /// No confirmed close. Never start a second client.
     NotAttempted,
+    /// The app could not open Riot Client, or a game or a LoL client runs.
     Failed,
+    /// Riot Client runs. The value is the state of the sign-in.
     Started(SignInResult),
 }
 
+/// The two results of a save and the restart. They are independent.
 pub struct SaveReport {
+    /// The result of the save.
     pub save: Result<SaveOutcome, SaveError>,
+    /// The result of the restart of Riot Client.
     pub reopen: Reopen,
+    /// The account that was signed in at the close. It is `None` if the
+    /// client did not close.
     pub expected: Option<Puuid>,
 }
 

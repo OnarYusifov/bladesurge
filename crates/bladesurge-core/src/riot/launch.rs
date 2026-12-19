@@ -53,10 +53,12 @@ pub trait ClientStarter {
     /// The switch calls this before the first change.
     fn check(&self) -> Result<(), StartError>;
 
-    /// Start Riot Client for the game with the given launch arguments. The
-    /// app finds the path of the program. It must not wait for the exit.
+    /// Start Riot Client with no game. The app finds the path of the program.
+    /// It must not wait for the exit.
     fn start_home(&self) -> Result<(), StartError>;
 
+    /// Start Riot Client for the game with the given launch arguments. The
+    /// app finds the path of the program. It must not wait for the exit.
     fn start(&self, game: Game, args: &[String]) -> Result<(), StartError>;
 }
 
@@ -164,17 +166,25 @@ pub fn wait_for_sign_in(deps: &SignInDeps<'_>, expected: &Puuid) -> SignInResult
     }
 }
 
+/// What the manual wait shows. Each value holds the time that is left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ManualStep {
+    /// The user signs in to Riot Client.
     SignIn(Duration),
+    /// Riot Client asks for the second factor.
     SecondFactor(Duration),
+    /// The sign-in is done. The app tells that Riot Client restarts.
     Notice(Duration),
 }
 
+/// Why the manual wait ended with no sign-in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ManualError {
+    /// The user cancelled.
     Cancelled,
+    /// Riot Client is signed in to a different account.
     WrongAccount,
+    /// The user did not sign in in time.
     Timeout,
 }
 
