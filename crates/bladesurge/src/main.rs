@@ -5,7 +5,7 @@
 //! native menu. The program has no taskbar button, and it continues to run
 //! when no window is open. Only one instance runs.
 //!
-//! The popup opens only on a click of the user. No code opens it by itself.
+//! On the first start the popup offers setup when no game runs.
 //! The design is in `DESIGN.md`.
 
 // The release build has no console window.

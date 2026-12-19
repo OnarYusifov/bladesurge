@@ -20,6 +20,8 @@ use crate::work::{Work, WorkError, WorkStep};
 pub const BACK: &str = "Back";
 pub const SETTINGS: &str = "Settings";
 pub const WAIT: &str = "Please wait";
+pub const ON: &str = "On";
+pub const OFF: &str = "Off";
 pub const UNAVAILABLE: &str = "These options are unavailable in this build.";
 pub const REQUIREMENTS: [&str; 4] = [
     "Windows 11 x64",
@@ -114,7 +116,7 @@ pub fn page(page: Page) -> Message {
         ),
         Page::Complete => Message::new(
             "Bladesurge is ready",
-            "Sign in to Riot Client. Select ?Stay signed in?. Then add the account.",
+            "Sign in to Riot Client. Select “Stay signed in”. Then add the account.",
             &[ADD, LIST],
         ),
         Page::Existing => Message::new(

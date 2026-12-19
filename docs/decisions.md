@@ -3,6 +3,12 @@
 Each decision has a date, a reason and an issue number.
 Onar can change the defaults.
 
+## PR review (2026-12-19, #32)
+
+Onar authorized the agent in this session to review and rebase merge each new PR after the required checks pass.
+This lets the agent continue in dependency order. Keep one PR for each issue.
+Onar controls releases and tests with live accounts. See #1.
+
 ## Visual review (2026-12-19, #31)
 
 | Topic | Decision | Reason |

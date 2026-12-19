@@ -127,6 +127,10 @@ fn popup_window() -> Option<HWND> {
     found
 }
 
+fn popup_height(logical: f32, dpi: u32, frame: i32) -> i32 {
+    (logical * dpi as f32 / NORMAL_DPI).round() as i32 + frame
+}
+
 /// Give the content of the popup a height in logical pixels. The top edge or the bottom edge
 /// stays in place. Call it on the thread of the window.
 pub fn set_popup_height(height: f32, keep_top: bool) {
@@ -142,10 +146,9 @@ pub fn set_popup_height(height: f32, keep_top: bool) {
         {
             return;
         }
-        let scale = GetDpiForWindow(window) as f32 / NORMAL_DPI;
         // Windows adds an invisible frame at the bottom of the content.
         let frame = (rect.bottom - rect.top) - (content.bottom - content.top);
-        let height = (height * scale).round() as i32 + frame;
+        let height = popup_height(height, GetDpiForWindow(window), frame);
         if height == rect.bottom - rect.top {
             return;
         }
@@ -163,5 +166,24 @@ pub fn set_popup_height(height: f32, keep_top: bool) {
             height,
             SWP_NOZORDER | SWP_NOACTIVATE,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn the_frame_keeps_its_physical_size_at_each_scale() {
+        for (dpi, settings, checks) in [
+            (96, 321, 288),
+            (120, 401, 360),
+            (144, 482, 432),
+            (192, 642, 576),
+        ] {
+            for frame in [0, 8] {
+                assert_eq!(popup_height(321.0, dpi, frame), settings + frame);
+                assert_eq!(popup_height(288.0, dpi, frame), checks + frame);
+            }
+        }
     }
 }

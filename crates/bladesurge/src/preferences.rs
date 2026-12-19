@@ -97,8 +97,12 @@ impl Store {
             {
                 return Err(Error::Unsupported);
             }
-            if let Ok(values) = serde_json::from_slice::<Preferences>(bytes) {
-                store.existing_vault = false;
+            if let Ok(mut values) = serde_json::from_slice::<Preferences>(bytes) {
+                store.existing_vault = has_vault && !values.setup_complete;
+                if store.existing_vault {
+                    values.setup_complete = true;
+                    store.save(values)?;
+                }
                 store.values = values;
                 return Ok(store);
             }
@@ -204,6 +208,20 @@ mod tests {
         let dir = Folder::new();
         Store::load(&dir.0, true).unwrap();
         assert!(dir.load().unwrap().values.setup_complete);
+    }
+
+    #[test]
+    fn importing_a_vault_keeps_the_saved_choices() {
+        let dir = Folder::new();
+        let mut store = dir.load().unwrap();
+        let mut values = store.values;
+        values.automatic_updates = false;
+        store.save(values).unwrap();
+        assert!(Store::load(&dir.0, true).unwrap().existing_vault);
+        let restarted = Store::load(&dir.0, true).unwrap();
+        assert!(!restarted.existing_vault);
+        assert!(restarted.values.setup_complete);
+        assert!(!restarted.values.automatic_updates);
     }
 
     #[test]

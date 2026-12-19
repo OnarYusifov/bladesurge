@@ -1,11 +1,27 @@
 # Bladesurge: handoff after the distribution interview
 
+## Implementation on 2026-12-19
+
+PRs #43 and #44 landed on main by rebase. They closed #31 and #35.
+Check [#32](https://github.com/OnarYusifov/bladesurge/issues/32) for the latest commit, checks and PR.
+Use the current issue comments for each later checkpoint. Check the branch and open PRs before you start work.
+Onar allowed the agent in this session to review and rebase merge each new PR after the required checks pass.
+Only Onar runs live account tests and controls releases.
+
+The app reads preferences in `crates/bladesurge/src/preferences.rs`. The setup checks are in `setup.rs`.
+Use `--popup-preview settings`, `setup`, `setuphello`, `options` or `onegame` with the debug app.
+The settings rows show the saved values. Each feature issue must connect its own controls.
+Keep the defaults and preserve all other choices. Add Updates, Diagnostics and Help when their actions work.
+The order after #32 is #15, #33, #14, #16, #34, #38, #36, #39, #37 and #40.
+Use the [distribution plan](distribution-plan.md) for all dependencies and acceptance tests.
+For #15, apply section 7 to Add account too. The decision in #42 replaces the open question below.
+
 ## Status after the review on 2026-12-18
 
 Onar approved the full issue order and the posted plans. See #42 for the section 15 decisions.
 The [private design review](https://github.com/OnarYusifov/bladesurge/issues/31#issuecomment-7824087046) has nine new groups.
 Onar approved all new screens on 2026-12-19. PR #43 contains the design for #31.
-Check the merge status before starting #32 from main. The independent proof for #35 is in PR #44.
+PR #44 contains the independent proof for #35.
 Keep Add account on the left. Put the gear next to Quit on the right.
 The [audit](figma-distribution-audit.md) links each new frame. The design describes the target app.
 The current app still needs the implementation issues and the tests in #40.
