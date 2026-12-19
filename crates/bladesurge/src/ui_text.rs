@@ -901,6 +901,7 @@ mod tests {
             SaveError::NameInUse,
             SaveError::QuitNotConfirmed,
             SaveError::VaultChanged,
+            SaveError::SessionNotRenewed,
         ] {
             ends.extend(save(error));
         }

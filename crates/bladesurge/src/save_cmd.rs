@@ -147,6 +147,7 @@ pub fn closed_note(close_began: bool, error: &SaveError) -> Option<&'static str>
             error,
             SaveError::Files(_)
                 | SaveError::NoSessionInFile
+                | SaveError::SessionNotRenewed
                 | SaveError::Cancelled
                 | SaveError::Vault(_)
                 | SaveError::NameInUse

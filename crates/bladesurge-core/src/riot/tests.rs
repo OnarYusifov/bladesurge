@@ -20,7 +20,7 @@ use super::process::ProcessInfo;
 use super::save::{
     SaveDeps, SaveError, SaveKind, SaveObserver, SaveOutcome, SaveStep, save_active,
 };
-use crate::vault::{KeySourceError, Session, StoreError, Vault, VaultStore};
+use crate::vault::{KeySourceError, Session, SessionFile, StoreError, Vault, VaultStore};
 
 const PUUID: &str = "00000000-0000-4000-8000-000000000000";
 const OTHER_PUUID: &str = "00000000-0000-4000-8000-000000000001";
@@ -134,6 +134,26 @@ fn vault_with(puuid: &str, name: &str) -> TestVault {
     let session = Session {
         puuid: puuid.to_owned(),
         files: Vec::new(),
+        saved_at: 1,
+    };
+    open.add(name, session).expect("add");
+    vault.save(open).expect("save");
+    vault.keys().calls.set(0);
+    vault
+}
+
+/// A vault that holds one account with a main session file.
+fn vault_with_main(puuid: &str, name: &str, main: &str) -> TestVault {
+    let vault = no_vault();
+    vault.create().expect("create");
+    let mut open = vault.unlock().expect("unlock");
+    let path = super::files::record_path(SaveRoot::RiotClientData, "RiotGamesPrivateSettings.yaml");
+    let session = Session {
+        puuid: puuid.to_owned(),
+        files: vec![SessionFile {
+            path,
+            bytes: main.as_bytes().to_vec().into(),
+        }],
         saved_at: 1,
     };
     open.add(name, session).expect("add");
@@ -1081,6 +1101,107 @@ mod restart {
             assert_eq!(starter.starts.get(), 1);
             assert_eq!(vault.store().0, old);
         }
+    }
+
+    fn recovery_report(
+        world: &World,
+        vault: &TestVault,
+        starter: &Starter<'_>,
+    ) -> crate::riot::save::SaveReport {
+        let expected = Puuid::parse(PUUID).unwrap();
+        let recovery = Recovery {
+            game: Game::Lol,
+            expected: &expected,
+            id: vault.read_index().unwrap()[0].id,
+        };
+        save_and_reopen(&world.deps(), vault, NAME, starter, Some(recovery))
+    }
+
+    fn stored_main(vault: &TestVault) -> Vec<u8> {
+        let open = vault.unlock().unwrap();
+        let id = vault.read_index().unwrap()[0].id;
+        let main = open
+            .session(&id)
+            .unwrap()
+            .files
+            .iter()
+            .find(|file| {
+                file.path
+                    == super::super::files::record_path(
+                        SaveRoot::RiotClientData,
+                        "RiotGamesPrivateSettings.yaml",
+                    )
+            })
+            .map(|file| file.bytes.to_vec());
+        main.unwrap()
+    }
+
+    #[test]
+    fn a_recovery_never_saves_the_dead_file_when_the_sign_in_is_not_kept() {
+        let dead = main_file_of(PUUID);
+        let world = world_not_kept(&dead);
+        let vault = vault_with_main(PUUID, NAME, &dead);
+        let before = vault_bytes(&vault);
+        let starter = Starter::new(&world);
+        let report = recovery_report(&world, &vault, &starter);
+        assert_eq!(report.save, Err(SaveError::StaySignedInOff));
+        assert_eq!(report.reopen, Reopen::NotAttempted);
+        assert_eq!(world.quits(), 0);
+        assert_eq!(starter.starts.get(), 0);
+        assert_eq!(vault_bytes(&vault), before);
+    }
+
+    #[test]
+    fn a_recovery_saves_a_new_file_when_the_sign_in_is_not_kept() {
+        let dead = main_file_of(PUUID);
+        let world = world_not_kept(&format!("{dead}new: \"synthetic-new\"\n"));
+        let vault = vault_with_main(PUUID, NAME, &dead);
+        let starter = Starter::new(&world);
+        let report = recovery_report(&world, &vault, &starter);
+        assert_eq!(report.save.unwrap().kind, SaveKind::Replaced);
+        assert_eq!(world.quits(), 1);
+        assert!(
+            String::from_utf8(stored_main(&vault))
+                .unwrap()
+                .contains("synthetic-new")
+        );
+    }
+
+    #[test]
+    fn a_recovery_that_finds_the_dead_file_after_the_close_is_not_renewed() {
+        let dead = main_file_of(PUUID);
+        let world = World::new();
+        world.put_main_file(&dead);
+        let vault = vault_with_main(PUUID, NAME, &dead);
+        let before = vault_bytes(&vault);
+        let starter = Starter::new(&world);
+        let report = recovery_report(&world, &vault, &starter);
+        assert_eq!(report.save, Err(SaveError::SessionNotRenewed));
+        assert_eq!(world.quits(), 1);
+        assert_eq!(report.reopen, Reopen::Started(SignInResult::SignedIn));
+        assert_eq!(starter.starts.get(), 1);
+        assert_eq!(vault_bytes(&vault), before);
+    }
+
+    #[test]
+    fn a_new_account_saves_the_same_file_in_all_three_situations() {
+        let file = main_file_of(PUUID);
+        // The sign-in is not kept and the file holds the session.
+        let world = world_not_kept(&file);
+        let starter = Starter::new(&world);
+        let report = save_and_reopen(&world.deps(), &no_vault(), NAME, &starter, None);
+        assert_eq!(report.save.unwrap().kind, SaveKind::Added);
+        // The sign-in is kept and the file is the same after the close.
+        let world = World::new();
+        world.put_main_file(&file);
+        let starter = Starter::new(&world);
+        let report = save_and_reopen(&world.deps(), &no_vault(), NAME, &starter, None);
+        assert_eq!(report.save.unwrap().kind, SaveKind::Added);
+        // A normal save of a known account replaces the record, also when the
+        // file did not change.
+        let vault = vault_with_main(PUUID, NAME, &file);
+        let report = save_and_reopen(&world.deps(), &vault, NAME, &starter, None);
+        assert_eq!(report.save.unwrap().kind, SaveKind::Replaced);
     }
 
     #[test]

@@ -15,7 +15,7 @@ use super::files::{self, FilesError, SessionFileSource, SessionOwner};
 use super::launch::{self, ClientStarter, Game, SignInDeps, SignInResult};
 use super::lockfile::{self, LockfileError, LockfileSource};
 use super::process::{self, Clock, ProcessError, ProcessSource, WaitResult};
-use crate::vault::{AccountId, KeySource, Session, Vault, VaultError, VaultStore};
+use crate::vault::{AccountId, KeySource, Session, UnlockedVault, Vault, VaultError, VaultStore};
 
 /// The things that the save needs from the outside.
 pub struct SaveDeps<'a> {
@@ -140,6 +140,9 @@ pub enum SaveError {
     QuitNotConfirmed,
     /// A vault file appeared while the save ran.
     VaultChanged,
+    /// A recovery found the old dead session in the session file. Riot Client
+    /// saved no new session.
+    SessionNotRenewed,
 }
 
 impl fmt::Display for SaveError {
@@ -183,6 +186,9 @@ impl fmt::Display for SaveError {
             }
             Self::VaultChanged => {
                 "A vault file appeared during the save. Nothing is saved. Do the save again."
+            }
+            Self::SessionNotRenewed => {
+                "Riot Client saved no new session. Sign in again and select \"Stay signed in\"."
             }
         };
         f.write_str(text)
@@ -248,6 +254,19 @@ fn check_owner(bytes: &[u8], puuid: &Puuid, persist_login: bool) -> Result<(), S
         SessionOwner::Unknown if persist_login => Ok(()),
         SessionOwner::Unknown => Err(SaveError::SessionOwnerUnknown),
     }
+}
+
+/// Tell if the main session file of a record has exactly these bytes.
+///
+/// The function borrows from the unlocked vault. It makes no copy.
+fn record_main_equals(unlocked: &UnlockedVault, id: &AccountId, path: &str, bytes: &[u8]) -> bool {
+    unlocked.session(id).is_some_and(|session| {
+        session
+            .files
+            .iter()
+            .find(|file| file.path.eq_ignore_ascii_case(path))
+            .is_some_and(|file| file.bytes.as_slice() == bytes)
+    })
 }
 
 /// Save the active Riot account into the vault.
@@ -415,6 +434,19 @@ fn save_checked<K: KeySource, S: VaultStore>(
         return Err(SaveError::SessionOfOtherAccount);
     }
 
+    let path = files::record_path(files::SaveRoot::RiotClientData, &config.session_file_name);
+    // A recovery must not save the dead session again. If Riot Client does
+    // not keep the sign-in, the file can still be the dead copy that the
+    // switch restored. Stop before the close.
+    if let Some(recovery) = recovery
+        && !persist_login
+        && let Some(bytes) =
+            files::read_main_file(deps.files, deps.clock, config).map_err(SaveError::Files)?
+        && record_main_equals(&unlocked, &recovery.id, &path, &bytes)
+    {
+        return Err(SaveError::StaySignedInOff);
+    }
+
     if deps.observer.cancelled() {
         return Err(SaveError::Cancelled);
     }
@@ -448,13 +480,18 @@ fn save_checked<K: KeySource, S: VaultStore>(
     deps.observer.step(SaveStep::ReadingFiles);
     let session_files =
         files::read_save_files(deps.files, deps.clock, config).map_err(SaveError::Files)?;
-    let path = files::record_path(files::SaveRoot::RiotClientData, &config.session_file_name);
     let main = session_files
         .iter()
         .find(|f| f.path.eq_ignore_ascii_case(&path))
         .filter(|f| files::holds_session(&f.bytes))
         .ok_or(SaveError::NoSessionInFile)?;
     check_owner(&main.bytes, &puuid, persist_login && recovery.is_none())?;
+    // The file must be a new session. The old record stays in the vault.
+    if let Some(recovery) = recovery
+        && record_main_equals(&unlocked, &recovery.id, &path, &main.bytes)
+    {
+        return Err(SaveError::SessionNotRenewed);
+    }
     if before != snapshot()? {
         return Err(SaveError::VaultChanged);
     }
