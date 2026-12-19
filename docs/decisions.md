@@ -9,6 +9,21 @@ Onar authorized the agent in this session to review and rebase merge each new PR
 This lets the agent continue in dependency order. Keep one PR for each issue.
 Onar controls releases and tests with live accounts. See #1.
 
+## Recovery (2026-12-19, #15)
+
+A review of the first version found defects. Onar approved the plan for the corrections in #15.
+
+| Topic | Decision | Reason |
+|---|---|---|
+| The same session file (#15) | In a recovery, the app does not save a session file with the same bytes as the dead record. Before the close, this applies when Riot Client tells that it does not keep the sign-in. After the close, it applies always | A sign-in without "Stay signed in" leaves the dead copy in the file. The app must not save it again and report a success. |
+| The button `Sign in` (#15) | The button starts the switch again. For an account with the dead mark, the app answers "yes" to the question about the sign-in and does not show it | The file holds the dead copy of the same account. In a rare case, the file can hold a session of a different account that Riot Client refused for a short time. Then that session is not saved. |
+| The dead mark (#15) | The mark is only in the memory of the app. It goes away at a quit | The vault needs no new field. The next switch finds the dead session again. |
+| Quit during the restart (#15) | "Quit" is on while Riot Client reopens | The vault and the session files do not change at that time. |
+| `Open client` (#15) | If Riot Client runs already, the app starts nothing and examines the sign-in | The app never starts a second client. |
+| The wait for the sign-in (#15) | The wait has a maximum of 10 minutes. It continues if Riot Client closes and opens again | Riot Client can restart during a sign-in. |
+| The cancel (#15) | "Cancel" works during the wait and the notice. During the gesture, Onar cancels in the prompt of Windows Hello | The app cannot close the prompt of Windows. |
+| The command `--save-active` (#15) | It restarts Riot Client after the save, and it stops with no change if it cannot find the program | The command and the popup use the same save. |
+
 ## Visual review (2026-12-19, #31)
 
 | Topic | Decision | Reason |
