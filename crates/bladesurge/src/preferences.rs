@@ -51,6 +51,7 @@ pub struct Store {
     previous: Option<Vec<u8>>,
     pub values: Preferences,
     pub restored: bool,
+    pub existing_vault: bool,
 }
 
 fn read(path: &Path) -> Result<Option<Vec<u8>>, Error> {
@@ -83,6 +84,7 @@ impl Store {
             previous,
             values: defaults,
             restored: false,
+            existing_vault: has_vault,
         };
         if let Some(bytes) = &store.previous {
             // Check the version before the fields. Version 1 is the first format.
@@ -96,6 +98,7 @@ impl Store {
                 return Err(Error::Unsupported);
             }
             if let Ok(values) = serde_json::from_slice::<Preferences>(bytes) {
+                store.existing_vault = false;
                 store.values = values;
                 return Ok(store);
             }

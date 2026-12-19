@@ -20,7 +20,6 @@ mod lol_api;
 mod popup;
 mod popup_model;
 mod popup_view;
-#[cfg(test)]
 mod preferences;
 #[cfg(debug_assertions)]
 mod preview;
@@ -32,6 +31,7 @@ mod riot_start;
 mod riot_writer;
 mod save_cmd;
 mod selftest;
+mod setup;
 mod single_instance;
 mod stopper;
 mod switch_cmd;
@@ -130,6 +130,7 @@ fn run_app() {
             }
         };
         cx.set_global(AppState::new(Some(tray), BACKEND, game_icons()));
+        popup::check_setup(true, cx);
 
         cx.spawn(async move |cx: &mut AsyncApp| {
             run_event_loop(receiver, cx).await;
@@ -158,7 +159,7 @@ fn run_preview(screen: &str) {
         eprintln!("This screen has no preview.");
         std::process::exit(2);
     };
-    if !preview::can_open() {
+    if !setup::can_open() {
         eprintln!("A game runs. The preview does not open.");
         std::process::exit(1);
     }

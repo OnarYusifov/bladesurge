@@ -16,12 +16,13 @@ use gpui::{
 
 use crate::assets::{
     ICON_ALERT, ICON_CHECK, ICON_CLOSE, ICON_ELLIPSIS, ICON_MARK, ICON_PENCIL, ICON_PLUS,
-    ICON_SPINNER, ICON_TRASH,
+    ICON_SETTINGS, ICON_SPINNER, ICON_TRASH,
 };
 use crate::popup::{self, AppState};
 use crate::popup_model::{
     Accounts, Action, Focus, Header, MENU, MenuItem, Move, PopupModel, Screen, Target,
 };
+use crate::setup::Page;
 use crate::text_field::TextField;
 use crate::theme;
 use crate::ui_text::{self, Button, Message};
@@ -247,7 +248,8 @@ impl PopupView {
     ) -> Stateful<Div> {
         let here = (row, game);
         let has_focus = model.focus() == Some(Focus::Game(row, game));
-        let can_start = model.can_start();
+        let available = model.checks.games.available(game);
+        let can_start = model.can_start() && available;
         let is_busy = matches!(model.accounts(), Accounts::Names(names)
             if names.get(row).map(String::as_str) == model.busy_account());
         let in_colour = can_start && (has_focus || self.hovered == Some(here));
@@ -257,7 +259,7 @@ impl PopupView {
             let icon = game_icon(game, in_colour, cx);
             // In the row of a switch or of a change, the buttons are off. The
             // other rows are dim as a whole.
-            let is_off = target.is_some() || is_busy;
+            let is_off = !available || target.is_some() || is_busy;
             div()
                 .when(is_off, |icon| icon.opacity(theme::OPACITY_DISABLED_ICON))
                 .child(icon)
@@ -281,6 +283,14 @@ impl PopupView {
             } else {
                 theme::BG_CONTROL
             }))
+            .role(gpui::Role::Button)
+            .aria_label(ui_text::game_name(game))
+            .when(has_focus, |button| button.aria_active_descendant())
+            .when(!available, |button| {
+                button
+                    .aria_description(ui_text::missing_game(game))
+                    .tooltip(move |_, cx| cx.new(|_| Hint(ui_text::missing_game(game))).into())
+            })
             .when(can_start, |button| {
                 button
                     .cursor_pointer()
@@ -685,8 +695,81 @@ fn header(model: &PopupModel, cx: &App) -> Div {
     bar.child(close_button(model))
 }
 
+struct Hint(String);
+
+impl Render for Hint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        small_text(self.0.clone())
+            .text_color(rgb(theme::TEXT_PRIMARY))
+            .bg(rgb(theme::BG_CONTROL))
+            .p(px(theme::SPACE))
+            .rounded(px(theme::RADIUS_CONTROL))
+    }
+}
+
+/// Show saved values as unavailable until each feature can apply its choice.
+fn choices(model: &PopupModel, settings: bool) -> Div {
+    let rows = ui_text::choices(model.preferences)
+        .into_iter()
+        .enumerate()
+        .map(|(index, (label, on))| {
+            let track = div()
+                .w(px(theme::SWITCH_WIDTH))
+                .h(px(theme::SWITCH_HEIGHT))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .px(px(theme::SPACE_CONTROL))
+                .bg(rgb(if on {
+                    theme::BG_PRIMARY
+                } else {
+                    theme::BG_CONTROL
+                }))
+                .when(on, |track| track.justify_end())
+                .when(!on, |track| {
+                    track.border_1().border_color(rgb(theme::BORDER_STRONG))
+                })
+                .child(
+                    div()
+                        .size(px(theme::SWITCH_THUMB))
+                        .rounded_full()
+                        .bg(rgb(if on {
+                            theme::BG_PANEL
+                        } else {
+                            theme::TEXT_MUTED
+                        })),
+                );
+            div()
+                .id(("choice", index))
+                .role(gpui::Role::Label)
+                .aria_label(label)
+                .aria_description(ui_text::UNAVAILABLE)
+                .tooltip(|_, cx| cx.new(|_| Hint(ui_text::UNAVAILABLE.into())).into())
+                .h(px(theme::ROW_HEIGHT))
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(theme::SPACE))
+                .text_color(rgb(theme::TEXT_SECONDARY))
+                .child(label)
+                .child(track.opacity(theme::OPACITY_DISABLED))
+        });
+    div()
+        .child(div().p(px(theme::SPACE_LIST)).children(rows))
+        .when(settings, |body| {
+            body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(theme::CONTROL_HEIGHT + 2.0 * theme::SPACE))
+                    .px(px(theme::SPACE_MESSAGE))
+                    .child(small_text(ui_text::UNAVAILABLE)),
+            )
+        })
+}
+
 /// A question, a wait or a problem.
-fn message(message: &Message, model: &PopupModel) -> Div {
+fn message(message: &Message, model: &PopupModel, max_height: f32) -> Div {
     let heading = div()
         .flex()
         .items_start()
@@ -716,6 +799,14 @@ fn message(message: &Message, model: &PopupModel) -> Div {
                 .child(message.text.clone()),
         );
     let wait = match model.screen() {
+        Screen::Setup(Page::Checking | Page::Saving) => Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(theme::SPACE))
+                .child(spinner())
+                .child(ui_text::WAIT),
+        ),
         Screen::Waiting(_, left) => Some(
             div()
                 .flex()
@@ -747,14 +838,103 @@ fn message(message: &Message, model: &PopupModel) -> Div {
             })
             .flex_1()
     });
-    div()
-        .p(px(theme::SPACE_MESSAGE))
-        .flex()
-        .flex_col()
-        .gap(px(theme::SPACE_MESSAGE))
-        .child(text)
-        .children(wait)
-        .child(div().flex().gap(px(theme::SPACE)).children(actions))
+    let actions = div().flex().gap(px(theme::SPACE)).children(actions);
+    let container = div().flex().flex_col();
+    let scroll = |height: f32| {
+        div()
+            .id("message-body")
+            .max_h(px((max_height - height).max(theme::TEXT_LINE)))
+            .overflow_y_scroll()
+    };
+    let padding = theme::SPACE_MESSAGE;
+    let action_height = theme::CONTROL_HEIGHT + padding;
+    match model.screen() {
+        Screen::Setup(Page::Options | Page::Settings) => {
+            let settings = matches!(model.screen(), Screen::Setup(Page::Settings));
+            let height = theme::CONTROL_HEIGHT + 2.0 * theme::SPACE + 1.0;
+            let footer = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .p(px(theme::SPACE))
+                .border_t_1()
+                .border_color(rgb(theme::BORDER_DEFAULT));
+            let footer = if settings {
+                footer
+                    .child(footer_button(Focus::Action(0), None, model))
+                    .child(
+                        small_text(format!("{} {}", APP_NAME, env!("CARGO_PKG_VERSION")))
+                            .pr(px(theme::SPACE)),
+                    )
+            } else {
+                footer.child(actions.flex_1())
+            };
+            container
+                .child(scroll(height).child(choices(model, settings)))
+                .child(footer)
+        }
+        Screen::Setup(Page::Hello | Page::Ready) => {
+            let checks = model.checks;
+            let passed = [
+                checks.windows,
+                checks.hello,
+                checks.client,
+                checks.games.lol || checks.games.valorant,
+            ];
+            let requirements = div()
+                .flex()
+                .flex_col()
+                .p(px(padding))
+                .gap(px(theme::SPACE))
+                .children(
+                    ui_text::REQUIREMENTS
+                        .into_iter()
+                        .zip(passed)
+                        .map(|(label, ok)| {
+                            div()
+                                .flex()
+                                .gap(px(theme::SPACE))
+                                .items_center()
+                                .child(icon(
+                                    if ok { ICON_CHECK } else { ICON_ALERT },
+                                    theme::TEXT_SECONDARY,
+                                ))
+                                .when(!ok, |row| row.text_color(rgb(theme::TEXT_ALERT)))
+                                .child(label)
+                        }),
+                );
+            container
+                .child(
+                    scroll(action_height).child(requirements).child(
+                        div()
+                            .px(px(padding))
+                            .pt(px(padding))
+                            .pb(px(theme::SPACE_BAR))
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child(message.text.clone()),
+                    ),
+                )
+                .child(actions.px(px(padding)).pb(px(padding)))
+        }
+        _ => {
+            let buttons = !message.actions.is_empty();
+            container
+                .child(
+                    scroll(if buttons { action_height } else { 0.0 }).child(
+                        div()
+                            .p(px(padding))
+                            .flex()
+                            .flex_col()
+                            .gap(px(padding))
+                            .child(text)
+                            .children(wait),
+                    ),
+                )
+                .when(buttons, |body| {
+                    body.child(actions.px(px(padding)).pb(px(padding)))
+                })
+        }
+    }
 }
 
 /// The footer: "Add account" and "Quit", or the steps, or the result.
@@ -807,7 +987,27 @@ fn footer(model: &PopupModel) -> Div {
                 } else {
                     footer
                         .child(footer_button(Focus::Add, Some(ICON_PLUS), model))
-                        .child(footer_button(Focus::Quit, None, model))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(theme::SPACE_CONTROL))
+                                .child(
+                                    icon_button("settings", ICON_SETTINGS)
+                                        .role(gpui::Role::Button)
+                                        .aria_label(ui_text::SETTINGS)
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| Hint(ui_text::SETTINGS.into())).into()
+                                        })
+                                        .hover(|button| button.bg(rgb(theme::BG_CONTROL)))
+                                        .on_click(|_, _, cx| {
+                                            cx.defer(|cx| popup::activate(Focus::Settings, cx))
+                                        })
+                                        .when(model.focus() == Some(Focus::Settings), |button| {
+                                            button.aria_active_descendant().child(focus_ring(0.0))
+                                        }),
+                                )
+                                .child(footer_button(Focus::Quit, None, model)),
+                        )
                 }
             });
     };
@@ -848,6 +1048,7 @@ fn footer(model: &PopupModel) -> Div {
 fn footer_button(focus: Focus, path: Option<&'static str>, model: &PopupModel) -> Stateful<Div> {
     let (id, label) = match focus {
         Focus::Add => ("add", ui_text::ADD_ACCOUNT),
+        Focus::Action(0) => ("back", ui_text::BACK),
         _ => ("quit", ui_text::QUIT),
     };
     div()
@@ -873,11 +1074,26 @@ fn footer_button(focus: Focus, path: Option<&'static str>, model: &PopupModel) -
 }
 
 impl Render for PopupView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = cx.global::<AppState>().model().clone();
         let now = model.message();
         let body = match (&now, model.accounts()) {
-            (Some(now), _) => div().child(message(now, &model)),
+            (Some(now), _) => {
+                let max_height = window
+                    .display(cx)
+                    .map(|d| {
+                        f32::from(d.visible_bounds().size.height)
+                            - 2.0 * crate::config::SCREEN_MARGIN
+                            - theme::BAR_HEIGHT
+                    })
+                    .unwrap_or(f32::MAX);
+                let body = message(now, &model, max_height);
+                if matches!(model.screen(), Screen::List) && now.actions.is_empty() {
+                    div().child(body).child(footer(&model))
+                } else {
+                    body
+                }
+            }
             _ if matches!(model.screen(), Screen::Adding(_)) => {
                 let field = self.field.as_ref().map(|(_, field)| field.clone());
                 let content = div().size_full().children(field).into_any_element();

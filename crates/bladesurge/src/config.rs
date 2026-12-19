@@ -22,9 +22,7 @@ pub const APP_DATA_DIR_NAME: &str = "Bladesurge";
 /// The name of the vault file in the app folder.
 pub const VAULT_FILE_NAME: &str = "vault.bsv";
 /// The file for setup and user choices in the same folder.
-#[cfg(test)]
 pub const PREFERENCES_FILE: &str = "preferences.json";
-#[cfg(test)]
 pub const PREFERENCES_LIMIT: u64 = 16 * 1024;
 /// The name of the file of the vault self-test, in the temp folder of the system.
 pub const SELFTEST_FILE_NAME: &str = "bladesurge-selftest.bsv";
@@ -95,3 +93,13 @@ pub const GAME_ICON_SIZE: u8 = 64;
 pub const GAME_ICON_MAX_LEN: u64 = 4 * 1024 * 1024;
 /// The sign-in options of Windows.
 pub const SIGN_IN_SETTINGS_URL: &str = "ms-settings:signinoptions";
+
+/// The first Windows 11 build and the system keys for the setup checks.
+pub const FIRST_WINDOWS_11_BUILD: u32 = 22000;
+pub const WINDOWS_VERSION_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+pub const SYSTEM_ENVIRONMENT_KEY: &str =
+    r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+pub const LOL_CLIENT: &str = "LeagueClient.exe";
+pub const VALORANT_CLIENT: &str = "VALORANT.exe";
+pub const VALORANT_FOLDER: &str = "VALORANT";
+pub const VALORANT_CHANNEL: &str = "live";

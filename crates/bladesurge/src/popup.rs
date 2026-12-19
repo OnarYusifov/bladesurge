@@ -20,6 +20,8 @@ use crate::config::{PRESS_MARGIN, REOPEN_GUARD, SCREEN_MARGIN, SIGN_IN_SETTINGS_
 use crate::log::log;
 use crate::popup_model::{Accounts, Action, Focus, Move, PopupModel, Screen, SwitchEvent, Target};
 use crate::popup_view::PopupView;
+use crate::preferences::Store;
+use crate::setup::{self, Page};
 use crate::switch_parts::RunError;
 use crate::switch_task::{self, QuitGate, SwitchTask};
 use crate::theme;
@@ -53,6 +55,7 @@ pub struct AppState {
     backend: Backend,
     icons: GameIcons,
     model: PopupModel,
+    store: Option<Store>,
     task: Option<SwitchTask>,
     gate: Arc<QuitGate>,
     popup: Option<WindowHandle<PopupView>>,
@@ -75,6 +78,7 @@ impl AppState {
             backend,
             icons,
             model: PopupModel::default(),
+            store: None,
             task: None,
             gate: Arc::default(),
             popup: None,
@@ -109,6 +113,7 @@ pub fn activate(focus: Focus, cx: &mut App) {
     match focus {
         Focus::Close => close(cx),
         Focus::Quit => quit(cx),
+        Focus::Settings => cx.global_mut::<AppState>().model.open_settings(),
         Focus::Game(row, game) => {
             let state = cx.global_mut::<AppState>();
             let Accounts::Names(names) = state.model.accounts() else {
@@ -151,7 +156,7 @@ pub fn close_menu(cx: &mut App) {
 /// cases it closes the popup.
 pub fn escape(cx: &mut App) {
     let model = &mut cx.global_mut::<AppState>().model;
-    if model.close_menu() {
+    if model.close_menu() || model.back() {
         return;
     }
     if matches!(model.screen(), Screen::Renaming { .. }) {
@@ -216,12 +221,90 @@ fn act(action: Action, cx: &mut App) {
             }
         }
         Action::OpenSettings => {
-            cx.open_url(SIGN_IN_SETTINGS_URL);
-            close(cx);
+            let setup = matches!(state.model.screen(), Screen::Setup(_));
+            if state.tray.is_some() {
+                cx.open_url(SIGN_IN_SETTINGS_URL);
+            }
+            if !setup {
+                close(cx);
+            }
         }
+        Action::Continue | Action::OpenList | Action::ReviewSettings => {
+            state.model.advance();
+            if state.model.can_start() {
+                state.model.set_accounts((state.backend.accounts)());
+            }
+        }
+        Action::CheckSetup => check_setup(false, cx),
+        Action::Back => {
+            state.model.back();
+        }
+        Action::Finish | Action::SkipOptions => save_setup(action == Action::SkipOptions, cx),
         Action::Close => close(cx),
-        Action::Quit => quit(cx),
     }
+}
+
+/// Run the checks away from the UI thread. Previews never use the real store.
+pub fn check_setup(first: bool, cx: &mut App) {
+    let state = cx.global_mut::<AppState>();
+    if state.tray.is_none() {
+        state.model.checks.hello = true;
+        state.model.show_page(Page::Ready);
+        return;
+    }
+    state.model.show_page(Page::Checking);
+    let load = cx.background_spawn(async move {
+        let result = setup::load();
+        let show = first && setup::can_open();
+        (result, show)
+    });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let (result, show) = load.await;
+        cx.update(|cx| {
+            let state = cx.global_mut::<AppState>();
+            match result {
+                Ok((store, checks)) => {
+                    state
+                        .model
+                        .loaded(store.values, checks, store.restored, store.existing_vault);
+                    state.store = Some(store);
+                    if state.popup.is_some() && state.model.preferences.setup_complete {
+                        state.model.set_accounts((state.backend.accounts)());
+                    }
+                }
+                Err(error) => state.model.show_page(Page::LoadFailed(error)),
+            }
+            if show && state.closed_at.is_none() && matches!(state.model.screen(), Screen::Setup(_))
+            {
+                open_from_menu(cx);
+            }
+        });
+    })
+    .detach();
+}
+
+fn save_setup(skip: bool, cx: &mut App) {
+    let state = cx.global_mut::<AppState>();
+    let Some(values) = state.model.finish(skip) else {
+        return;
+    };
+    let Some(mut store) = state.store.take() else {
+        state.model.saved(state.tray.is_none().then_some(values));
+        return;
+    };
+    let write = cx.background_spawn(async move {
+        let saved = store.save(values).is_ok().then_some(values);
+        (store, saved)
+    });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let (store, saved) = write.await;
+        cx.update(|cx| {
+            let state = cx.global_mut::<AppState>();
+            state.store = Some(store);
+            state.model.saved(saved);
+        });
+    })
+    .detach();
 }
 
 /// A click of the pointer: the ring of the keyboard focus goes away.
@@ -449,7 +532,12 @@ pub fn open_preview(cx: &mut App) {
 fn open(rect: tray_icon::Rect, cx: &mut App) {
     let state = cx.global_mut::<AppState>();
     // The list does not change under a switch or a problem.
-    if state.model.can_start() {
+    if state.model.can_start()
+        || matches!(state.model.screen(), Screen::Setup(Page::Restored))
+            && state.model.preferences.setup_complete
+    {
+        // A game can be installed after the first start.
+        state.model.checks.games = setup::installation().1;
         let accounts = (state.backend.accounts)();
         state.model.set_accounts(accounts);
     }

@@ -11,9 +11,140 @@ use bladesurge_core::riot::switch::{OutgoingSave, SwitchError, SwitchOutcome, Sw
 use bladesurge_core::vault::VaultError;
 
 use crate::popup_model::{Action, MenuItem, Screen, SwitchEnd, WorkEnd};
+use crate::preferences::{Error, Preferences};
 use crate::save_cmd::closed_note;
+use crate::setup::Page;
 use crate::switch_parts::RunError;
 use crate::work::{Work, WorkError, WorkStep};
+
+pub const BACK: &str = "Back";
+pub const SETTINGS: &str = "Settings";
+pub const WAIT: &str = "Please wait";
+pub const UNAVAILABLE: &str = "These options are unavailable in this build.";
+pub const REQUIREMENTS: [&str; 4] = [
+    "Windows 11 x64",
+    "Windows Hello",
+    "Riot Client",
+    "League of Legends or VALORANT",
+];
+
+pub fn choices(values: Preferences) -> [(&'static str, bool); 5] {
+    [
+        ("Start with Windows", values.startup),
+        ("Auto capture", values.auto_capture),
+        ("Protect LoL settings", values.protect_lol),
+        ("Automatic updates", values.automatic_updates),
+        ("Send error reports", values.send_reports),
+    ]
+}
+
+pub fn missing_game(game: Game) -> String {
+    format!("Install {} to use this button.", game_name(game))
+}
+
+pub fn page_title(page: Page) -> &'static str {
+    match page {
+        Page::Settings | Page::Restored | Page::LoadFailed(_) | Page::SaveFailed | Page::Saving => {
+            SETTINGS
+        }
+        Page::Options => "Optional settings",
+        Page::Complete => "Setup complete",
+        _ => "Set up Bladesurge",
+    }
+}
+
+pub fn page(page: Page) -> Message {
+    const NEXT: Button = button("Continue", Action::Continue);
+    const BACK: Button = button(self::BACK, Action::Back);
+    const RETRY: Button = button("Try again", Action::CheckSetup);
+    const LIST: Button = button("Open list", Action::OpenList);
+    match page {
+        Page::Checking => Message::new(
+            "Checking this PC",
+            "Bladesurge checks Windows, Windows Hello, Riot Client and your games.",
+            &[CLOSE],
+        ),
+        Page::Windows => Message::problem(
+            "This PC cannot run Bladesurge",
+            "Use Windows 11 on a 64-bit Intel or AMD PC.",
+            &[CLOSE],
+        ),
+        Page::Hello => Message::new(
+            "",
+            "Set up a Windows PIN. You can also use your face or fingerprint.",
+            &[button("Open Settings", Action::OpenSettings), RETRY],
+        ),
+        Page::Client => Message::problem(
+            "Install Riot Client",
+            "Bladesurge needs Riot Client and at least one supported game. After installation, try again.",
+            &[RETRY, CLOSE],
+        ),
+        Page::Game => Message::problem(
+            "Install a game",
+            "Install League of Legends or VALORANT. Then try again.",
+            &[RETRY, CLOSE],
+        ),
+        Page::Ready => Message::new(
+            "",
+            "All checks passed. You can now set your preferences.",
+            &[NEXT],
+        ),
+        Page::Privacy => Message::new(
+            "Your saved sessions",
+            "Bladesurge encrypts sessions on this PC. Account names are visible. A save restarts Riot Client. Windows Hello can ask twice for the first save.",
+            &[NEXT, BACK],
+        ),
+        Page::Options => Message::new(
+            "",
+            "",
+            &[
+                button("Finish", Action::Finish),
+                button("Skip options", Action::SkipOptions),
+            ],
+        ),
+        Page::Saving => Message::new(
+            "Saving your settings",
+            "Bladesurge saves your choices on this PC.",
+            &[],
+        ),
+        Page::SaveFailed => Message::problem(
+            "Could not save your settings",
+            "Your previous settings still apply. Check that you can write to the app folder.",
+            &[button("Try again", Action::Finish), BACK],
+        ),
+        Page::Complete => Message::new(
+            "Bladesurge is ready",
+            "Sign in to Riot Client. Select ?Stay signed in?. Then add the account.",
+            &[ADD, LIST],
+        ),
+        Page::Existing => Message::new(
+            "Saved accounts found",
+            "Your saved accounts will stay on this PC. Open the list to use them.",
+            &[LIST],
+        ),
+        Page::Settings => Message::new("", "", &[BACK]),
+        Page::Restored => Message::new(
+            "Bladesurge restored the defaults",
+            "Bladesurge found a damaged settings file. Only automatic updates are on. Your accounts are safe.",
+            &[button("Review settings", Action::ReviewSettings), CLOSE],
+        ),
+        Page::LoadFailed(Error::Unsupported) => Message::problem(
+            "Bladesurge cannot use these settings",
+            "Check for an update. Bladesurge will leave this file unchanged.",
+            &[RETRY, CLOSE],
+        ),
+        Page::LoadFailed(Error::Read) => Message::problem(
+            "Could not read your settings",
+            "Check that you can read the app folder. Then try again.",
+            &[RETRY, CLOSE],
+        ),
+        Page::LoadFailed(Error::Write) => Message::problem(
+            "Could not save your settings",
+            "Check that you can write to the app folder. Then try again.",
+            &[RETRY, CLOSE],
+        ),
+    }
+}
 
 pub const QUIT: &str = "Quit";
 pub const OPEN: &str = "Open Bladesurge";
@@ -201,7 +332,7 @@ pub fn no_accounts() -> Message {
     Message::new(
         "No accounts",
         "Sign in to Riot Client with “Stay signed in”. Then add the account.",
-        &[ADD, button(QUIT, Action::Quit)],
+        &[],
     )
 }
 
