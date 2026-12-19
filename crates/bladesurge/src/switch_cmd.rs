@@ -13,25 +13,41 @@
 //!   program ignores Ctrl+C and Ctrl+Break, because a stop between the file
 //!   changes loses the rollback. After that, Ctrl+C works again.
 //!
+//! - If the sign-in result is a dead session, the command runs the same
+//!   recovery as the popup. It tells the user to sign in by hand, waits, shows
+//!   the countdown of the notice, and then asks for Windows Hello. It saves the
+//!   session, opens Riot Client again, and prints the save result and the
+//!   restart result on separate lines. Ctrl+C cancels the wait. A wrong
+//!   account, a timeout and a cancel change nothing.
+//!
 //! The output shows only in the debug program, because the release program
 //! has no console. No text holds a PUUID, a token, a file content or a path.
 //! The name of the account is the text that Onar typed.
 
 use std::cell::{Cell, RefCell};
 use std::io::{self, BufRead, Write};
+use std::mem::Discriminant;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use bladesurge_core::riot::launch::{Game, SignInResult};
+use bladesurge_core::riot::api::Puuid;
+use bladesurge_core::riot::launch::{Game, ManualError, ManualStep, SignInResult};
 use bladesurge_core::riot::prompts::{Question, SwitchPrompts, WaitControl};
+use bladesurge_core::riot::save::{SaveOutcome, SaveStep};
 use bladesurge_core::riot::switch::{
     OutgoingSave, SwitchError, SwitchObserver, SwitchOutcome, SwitchStep,
 };
+use bladesurge_core::vault::AccountId;
 use windows::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
 use windows::core::BOOL;
 
 use crate::config;
+use crate::save_cmd::{
+    closed_note, outcome_lines as save_lines, reopen_line, step_text as save_step,
+};
 use crate::switch_parts::{RunError, run_switch};
+use crate::work::{Expired, SaveResult, Work, WorkError, WorkResult, WorkStep, run_work};
 
 // ---------------------------------------------------------------- texts
 
@@ -116,6 +132,26 @@ fn outgoing_line(outgoing: OutgoingSave) -> &'static str {
         }
     }
 }
+
+/// The text when the switch ends with a dead session and a recovery starts.
+const DEAD_TEXT: &str = "The saved session is dead. The app starts a recovery.";
+
+/// The text for the wait for the sign-in by hand.
+const SIGN_IN_TEXT: &str = "Sign in to Riot Client by hand. Select \"Stay signed in\". The app waits for the sign-in. Ctrl+C cancels.";
+
+/// The text when Riot Client asks for the second factor.
+const SECOND_FACTOR_TEXT: &str =
+    "Riot Client asks for the second factor. Approve the request in Riot Client.";
+
+/// The text when the sign-in is done.
+const NOTICE_TEXT: &str = "Your sign-in is complete. After Windows Hello, the app restarts Riot Client to save your session. Ctrl+C cancels.";
+
+/// The note when the recovery starts to close Riot Client.
+const RECOVERY_CTRL_NOTE: &str =
+    "Ctrl+C does not work now. The app saves the session and opens Riot Client again.";
+
+/// The text for a reopen step.
+const REOPEN_TEXT: &str = "The app opens Riot Client again.";
 
 /// The lines of the final text for a switch that ran to the end.
 pub fn outcome_lines(outcome: &SwitchOutcome) -> Vec<&'static str> {
@@ -261,6 +297,8 @@ impl<R: BufRead, W: Write> SwitchPrompts for ConsolePrompts<R, W> {
 pub struct ConsoleObserver<W: Write> {
     output: RefCell<W>,
     guard: RefCell<Option<CtrlGuard>>,
+    /// The identity of the account with a dead session. The recovery uses it.
+    expired: RefCell<Option<Expired>>,
 }
 
 impl<W: Write> ConsoleObserver<W> {
@@ -269,6 +307,7 @@ impl<W: Write> ConsoleObserver<W> {
         Self {
             output: RefCell::new(output),
             guard: RefCell::new(None),
+            expired: RefCell::new(None),
         }
     }
 
@@ -276,6 +315,11 @@ impl<W: Write> ConsoleObserver<W> {
         let mut output = self.output.borrow_mut();
         let _ = writeln!(output, "{line}");
         let _ = output.flush();
+    }
+
+    /// Give the identity of the dead session, one time.
+    pub fn take_expired(&self) -> Option<Expired> {
+        self.expired.borrow_mut().take()
     }
 
     /// Turn the guard off. Tell if it took a Ctrl+C. Call it after the
@@ -292,6 +336,13 @@ impl<W: Write> ConsoleObserver<W> {
 }
 
 impl<W: Write> SwitchObserver for ConsoleObserver<W> {
+    fn expired(&self, id: AccountId, expected: Puuid) {
+        *self.expired.borrow_mut() = Some(Expired {
+            id,
+            expected: Arc::new(expected),
+        });
+    }
+
     fn step(&self, step: SwitchStep) {
         self.say(step_text(step));
         match step {
@@ -317,17 +368,180 @@ impl<W: Write> Drop for ConsoleObserver<W> {
     }
 }
 
+// --------------------------------------------------------------- recovery
+
+/// Prints the steps of a recovery. The wait for the sign-in reports about
+/// every 15 seconds. The countdown of the notice reports each second.
+pub struct RecoveryPrinter<W: Write> {
+    output: RefCell<W>,
+    /// The kind of the last step of the wait.
+    kind: Cell<Option<Discriminant<ManualStep>>>,
+    /// The time left at the last report of the wait.
+    last_report: Cell<Option<Duration>>,
+}
+
+impl<W: Write> RecoveryPrinter<W> {
+    /// Make a printer for an output.
+    pub fn new(output: W) -> Self {
+        Self {
+            output: RefCell::new(output),
+            kind: Cell::new(None),
+            last_report: Cell::new(None),
+        }
+    }
+
+    fn say(&self, line: &str) {
+        let mut output = self.output.borrow_mut();
+        // A failed print does not stop the recovery.
+        let _ = writeln!(output, "{line}");
+        let _ = output.flush();
+    }
+
+    /// Print the text for a step.
+    pub fn step(&self, step: WorkStep) {
+        match step {
+            WorkStep::Manual(step) => self.manual(step),
+            WorkStep::Save(step) => {
+                self.kind.set(None);
+                self.say(&save_step(step));
+                if step == SaveStep::ClosingClient {
+                    self.say(RECOVERY_CTRL_NOTE);
+                }
+            }
+            WorkStep::Reopening(_) => self.say(REOPEN_TEXT),
+            // A recovery has no rename and no remove.
+            WorkStep::Unlock | WorkStep::Write => {}
+        }
+    }
+
+    fn manual(&self, step: ManualStep) {
+        let kind = std::mem::discriminant(&step);
+        let is_new = self.kind.replace(Some(kind)) != Some(kind);
+        match step {
+            ManualStep::SignIn(left) | ManualStep::SecondFactor(left) => {
+                if is_new {
+                    self.say(if matches!(step, ManualStep::SignIn(_)) {
+                        SIGN_IN_TEXT
+                    } else {
+                        SECOND_FACTOR_TEXT
+                    });
+                }
+                let due = self
+                    .last_report
+                    .get()
+                    .is_none_or(|last| last.saturating_sub(left) >= config::WAIT_REPORT_INTERVAL);
+                if is_new || due {
+                    self.last_report.set(Some(left));
+                    for line in wait_lines(left, false) {
+                        self.say(&line);
+                    }
+                }
+            }
+            ManualStep::Notice(left) => {
+                if is_new {
+                    self.say(NOTICE_TEXT);
+                }
+                self.say(&format!("Windows Hello starts in {} s.", left.as_secs()));
+            }
+        }
+    }
+}
+
+/// The lines for the save result. The vault name stays, so a replaced
+/// account shows its old name.
+fn save_result_lines(save: &SaveResult, given: &str) -> Vec<String> {
+    match save {
+        Ok((name, kind)) => {
+            let outcome = SaveOutcome {
+                name: name.0.clone(),
+                kind: *kind,
+            };
+            save_lines(&outcome, given)
+        }
+        Err(error) => vec![error.to_string()],
+    }
+}
+
+/// The lines of the end of a recovery. The save and the restart of Riot
+/// Client have separate lines.
+pub fn recovery_lines(name: &str, result: &Result<WorkResult, WorkError>) -> Vec<String> {
+    match result {
+        Ok(WorkResult::Restart(restart)) => {
+            let mut lines = save_result_lines(&restart.save, name);
+            lines.extend(reopen_line(restart.result).map(str::to_owned));
+            lines
+        }
+        Ok(WorkResult::Saved(saved, kind)) => save_result_lines(&Ok((saved.clone(), *kind)), name),
+        Ok(_) => vec!["The app had an internal error. Look at Riot Client.".to_owned()],
+        Err(WorkError::Manual(ManualError::WrongAccount)) => vec![format!(
+            "Riot Client is signed in to a different account. The app saved nothing. Sign in to \"{name}\". Then run the command again."
+        )],
+        Err(WorkError::Manual(ManualError::Timeout)) => vec![
+            "The wait for the sign-in ended. Riot Client stays open. The app saved nothing."
+                .to_owned(),
+        ],
+        Err(WorkError::Manual(ManualError::Cancelled)) => vec![
+            "You cancelled the wait. Riot Client stays open. The app saved nothing.".to_owned(),
+        ],
+        Err(WorkError::Save { error, close_began }) => {
+            let mut lines = vec![error.to_string()];
+            lines.extend(closed_note(*close_began, error).map(str::to_owned));
+            lines
+        }
+        Err(WorkError::Busy) => vec![RunError::Busy.to_string()],
+        Err(WorkError::NoLocalAppData) => vec![RunError::NoLocalAppData.to_string()],
+        Err(WorkError::NoClient) => {
+            vec!["The app cannot find Riot Client. Nothing changed.".to_owned()]
+        }
+        Err(WorkError::Account(error)) => vec![error.to_string()],
+    }
+}
+
+/// The exit code of a recovery: 0 only when the save worked.
+pub fn recovery_exit_code(result: &Result<WorkResult, WorkError>) -> i32 {
+    match result {
+        Ok(WorkResult::Restart(restart)) => i32::from(!restart.saved()),
+        Ok(WorkResult::Saved(..)) => 0,
+        _ => 1,
+    }
+}
+
+/// Run the recovery of a dead session, the same as the popup. Give the exit
+/// code. A Ctrl+C cancels the wait. Nothing changes then.
+fn recover(name: &str, game: Game, record: Expired) -> i32 {
+    let printer = RecoveryPrinter::new(io::stdout());
+    let guard = CtrlGuard::engage();
+    let work = Work::Recover {
+        name: name.to_owned(),
+        game,
+        record,
+    };
+    let result = run_work(&work, &|step| printer.step(step), &|| guard.was_pressed());
+    drop(guard);
+    for line in recovery_lines(name, &result) {
+        println!("{line}");
+    }
+    recovery_exit_code(&result)
+}
+
 // ---------------------------------------------------------------- command
 
 /// Run the command. Give the exit code of the program: 0 for a sign-in to
-/// the selected account, 1 for each other result.
+/// the selected account, or for a recovery that saved the session. 1 for each
+/// other result.
 pub fn switch(name: &str, game: Game) -> i32 {
     let prompts = ConsolePrompts::new(io::stdin().lock(), io::stdout());
     let observer = ConsoleObserver::new(io::stdout());
     println!("{START_TEXT}");
     let result = run_switch(name, game, &prompts, &observer);
     observer.release();
+    let dead = matches!(&result, Ok(outcome) if outcome.sign_in == SignInResult::DeadSession);
+    let record = observer.take_expired().filter(|_| dead);
     match &result {
+        Ok(outcome) if record.is_some() => {
+            println!("{DEAD_TEXT}");
+            println!("{}", outgoing_line(outcome.outgoing));
+        }
         Ok(outcome) => {
             for line in outcome_lines(outcome) {
                 println!("{line}");
@@ -339,7 +553,10 @@ pub fn switch(name: &str, game: Game) -> i32 {
             }
         }
     }
-    exit_code(&result)
+    match record {
+        Some(record) => recover(name, game, record),
+        None => exit_code(&result),
+    }
 }
 
 #[cfg(test)]
@@ -660,5 +877,226 @@ mod tests {
         assert!(GUARD_ON.load(Ordering::SeqCst));
         drop(observer);
         assert!(!GUARD_ON.load(Ordering::SeqCst));
+    }
+
+    // ------------------------------------------------ the recovery
+
+    use crate::work::{HiddenName, Restart};
+    use bladesurge_core::riot::save::{Reopen, SaveError, SaveKind};
+
+    const LEFT: Duration = Duration::from_secs(600);
+
+    fn printed(printer: &RecoveryPrinter<Vec<u8>>) -> String {
+        String::from_utf8(printer.output.borrow().clone()).expect("utf8")
+    }
+
+    fn restart(save: SaveResult, result: Reopen) -> Result<WorkResult, WorkError> {
+        Ok(WorkResult::Restart(Restart::synthetic(
+            save,
+            result,
+            Some(Game::Lol),
+        )))
+    }
+
+    fn saved() -> SaveResult {
+        Ok((HiddenName("Main#EUW".to_owned()), SaveKind::Replaced))
+    }
+
+    #[test]
+    fn the_observer_keeps_the_identity_of_a_dead_session_one_time() {
+        let observer = ConsoleObserver::new(Vec::new());
+        assert_eq!(observer.take_expired(), None);
+        let id = AccountId::from_bytes([3; 16]);
+        observer.expired(id, Puuid::parse("synthetic-puuid").expect("a PUUID"));
+        let record = observer.take_expired().expect("record");
+        assert_eq!(record.id, id);
+        assert_eq!(record.expected.expose(), "synthetic-puuid");
+        assert_eq!(observer.take_expired(), None);
+    }
+
+    #[test]
+    fn the_wait_tells_the_user_to_sign_in_and_reports_about_every_15_seconds() {
+        let printer = RecoveryPrinter::new(Vec::new());
+        let mut left = LEFT;
+        let mut reports = 0;
+        for _ in 0..=60 {
+            let before = printed(&printer).lines().count();
+            printer.step(WorkStep::Manual(ManualStep::SignIn(left)));
+            if printed(&printer).lines().count() > before {
+                reports += 1;
+            }
+            left = left.saturating_sub(Duration::from_secs(1));
+        }
+        // The looks at 600, 585, 570, 555 and 540 seconds: five reports.
+        assert_eq!(reports, 5);
+        let text = printed(&printer);
+        assert!(text.starts_with(SIGN_IN_TEXT), "{text}");
+        assert_eq!(text.matches("Sign in to Riot Client by hand").count(), 1);
+        assert!(text.contains("Time left: 10 min 0 s."));
+        assert!(text.contains("Time left: 9 min 45 s."));
+    }
+
+    #[test]
+    fn the_second_factor_has_its_own_text() {
+        let printer = RecoveryPrinter::new(Vec::new());
+        printer.step(WorkStep::Manual(ManualStep::SignIn(LEFT)));
+        printer.step(WorkStep::Manual(ManualStep::SecondFactor(LEFT)));
+        printer.step(WorkStep::Manual(ManualStep::SecondFactor(LEFT)));
+        printer.step(WorkStep::Manual(ManualStep::SignIn(LEFT)));
+        let text = printed(&printer);
+        assert_eq!(text.matches(SECOND_FACTOR_TEXT).count(), 1, "{text}");
+        assert_eq!(text.matches(SIGN_IN_TEXT).count(), 2, "{text}");
+    }
+
+    #[test]
+    fn the_notice_counts_down_and_the_save_steps_follow() {
+        let printer = RecoveryPrinter::new(Vec::new());
+        for seconds in [10, 9, 8] {
+            let left = Duration::from_secs(seconds);
+            printer.step(WorkStep::Manual(ManualStep::Notice(left)));
+        }
+        for step in [
+            SaveStep::UnlockPrompt { prompt: 1, of: 1 },
+            SaveStep::ClosingClient,
+            SaveStep::WaitingForExit,
+            SaveStep::ReadingFiles,
+            SaveStep::Writing,
+        ] {
+            printer.step(WorkStep::Save(step));
+        }
+        printer.step(WorkStep::Reopening(true));
+        let text = printed(&printer);
+        assert_eq!(text.matches(NOTICE_TEXT).count(), 1, "{text}");
+        for line in [
+            "Windows Hello starts in 10 s.",
+            "Windows Hello starts in 9 s.",
+            "Windows Hello starts in 8 s.",
+            "Windows Hello prompt 1 of 1 comes now. Use your gesture.",
+            "The app asks Riot Client to close.",
+            "The app writes the vault.",
+            REOPEN_TEXT,
+        ] {
+            assert!(text.contains(line), "{line}");
+        }
+        assert_eq!(text.matches(RECOVERY_CTRL_NOTE).count(), 1);
+        let order = |part: &str| text.find(part).expect(part);
+        assert!(order("starts in 8 s.") < order("prompt 1 of 1"));
+        assert!(order("The app writes the vault.") < order(REOPEN_TEXT));
+    }
+
+    #[test]
+    fn the_save_and_the_restart_have_separate_lines() {
+        let name = "Main#EUW";
+        let lines = recovery_lines(
+            name,
+            &restart(saved(), Reopen::Started(SignInResult::SignedIn)),
+        );
+        assert_eq!(
+            lines,
+            vec![
+                "The account \"Main#EUW\" is replaced.",
+                "Riot Client reopened. The account is signed in."
+            ]
+        );
+        let failed = restart(Err(SaveError::SessionNotRenewed), Reopen::Failed);
+        assert_eq!(
+            recovery_lines(name, &failed),
+            vec![
+                SaveError::SessionNotRenewed.to_string(),
+                "Riot Client did not reopen.".to_owned()
+            ]
+        );
+        let check = restart(saved(), Reopen::Started(SignInResult::NotKnown));
+        assert_eq!(
+            recovery_lines(name, &check)[1],
+            "Check your sign-in in Riot Client."
+        );
+    }
+
+    #[test]
+    fn a_wrong_account_a_timeout_and_a_cancel_end_with_a_clear_line() {
+        let name = "Main#EUW";
+        for (error, part) in [
+            (ManualError::WrongAccount, "different account"),
+            (ManualError::Timeout, "The wait for the sign-in ended."),
+            (ManualError::Cancelled, "You cancelled the wait."),
+        ] {
+            let result = Err(WorkError::Manual(error));
+            let lines = recovery_lines(name, &result);
+            assert_eq!(lines.len(), 1, "{error:?}");
+            assert!(lines[0].contains(part), "{lines:?}");
+            assert!(lines[0].contains("saved nothing"), "{lines:?}");
+            assert_eq!(recovery_exit_code(&result), 1, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn the_other_errors_of_a_recovery_have_a_line() {
+        let name = "Main#EUW";
+        for error in [
+            WorkError::Busy,
+            WorkError::NoLocalAppData,
+            WorkError::NoClient,
+        ] {
+            let result = Err(error);
+            assert_eq!(recovery_lines(name, &result).len(), 1, "{error:?}");
+            assert_eq!(recovery_exit_code(&result), 1);
+        }
+        let result = Err(WorkError::Save {
+            error: SaveError::NoSessionInFile,
+            close_began: true,
+        });
+        let lines = recovery_lines(name, &result);
+        assert_eq!(lines.len(), 2, "the error and the note: {lines:?}");
+        assert_eq!(recovery_exit_code(&result), 1);
+    }
+
+    #[test]
+    fn the_exit_code_of_a_recovery_is_0_only_when_the_save_worked() {
+        for result in [
+            Reopen::Started(SignInResult::SignedIn),
+            Reopen::Started(SignInResult::DeadSession),
+            Reopen::Failed,
+        ] {
+            assert_eq!(
+                recovery_exit_code(&restart(saved(), result)),
+                0,
+                "{result:?}"
+            );
+            let failed = restart(Err(SaveError::SessionNotRenewed), result);
+            assert_eq!(recovery_exit_code(&failed), 1, "{result:?}");
+        }
+        let direct = Ok(WorkResult::Saved(
+            HiddenName("Main#EUW".to_owned()),
+            SaveKind::Added,
+        ));
+        assert_eq!(recovery_exit_code(&direct), 0);
+    }
+
+    #[test]
+    fn the_texts_of_a_recovery_have_short_sentences() {
+        for text in [
+            DEAD_TEXT,
+            SIGN_IN_TEXT,
+            SECOND_FACTOR_TEXT,
+            NOTICE_TEXT,
+            RECOVERY_CTRL_NOTE,
+            REOPEN_TEXT,
+        ] {
+            for sentence in text.split(['.', '?']) {
+                assert!(sentence.split_whitespace().count() <= 20, "{sentence:?}");
+            }
+        }
+        for result in [
+            Err(WorkError::Manual(ManualError::WrongAccount)),
+            Err(WorkError::Manual(ManualError::Timeout)),
+            Err(WorkError::Manual(ManualError::Cancelled)),
+        ] {
+            for line in recovery_lines("Main#EUW", &result) {
+                for sentence in line.split(['.', '?']) {
+                    assert!(sentence.split_whitespace().count() <= 20, "{sentence:?}");
+                }
+            }
+        }
     }
 }

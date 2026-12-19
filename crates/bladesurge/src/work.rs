@@ -66,6 +66,7 @@ impl Restart {
     }
 
     /// A restart result with a synthetic identity, for tests and previews.
+    #[cfg(any(test, debug_assertions))]
     pub fn synthetic(save: SaveResult, result: Reopen, game: Option<Game>) -> Self {
         Self {
             save,

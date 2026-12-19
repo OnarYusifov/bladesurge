@@ -103,7 +103,7 @@ impl Clock for SystemClock {
 }
 
 /// The text for a step of the save.
-fn step_text(step: SaveStep) -> String {
+pub fn step_text(step: SaveStep) -> String {
     match step {
         SaveStep::ClosingClient => "The app asks Riot Client to close.".to_owned(),
         SaveStep::WaitingForExit => "The app waits for Riot Client to stop.".to_owned(),
@@ -159,7 +159,7 @@ pub fn closed_note(close_began: bool, error: &SaveError) -> Option<&'static str>
 }
 
 /// The lines for the result of a save. `given` is the name from the command.
-fn outcome_lines(outcome: &SaveOutcome, given: &str) -> Vec<String> {
+pub fn outcome_lines(outcome: &SaveOutcome, given: &str) -> Vec<String> {
     match outcome.kind {
         SaveKind::Added => vec![format!("The account \"{}\" is added.", outcome.name)],
         SaveKind::Replaced => {
@@ -172,6 +172,19 @@ fn outcome_lines(outcome: &SaveOutcome, given: &str) -> Vec<String> {
             }
             lines
         }
+    }
+}
+
+/// The line for the result of the restart of Riot Client. It is separate from
+/// the line for the save. `NotAttempted` has no line.
+pub fn reopen_line(reopen: Reopen) -> Option<&'static str> {
+    match reopen {
+        Reopen::NotAttempted => None,
+        Reopen::Failed => Some("Riot Client did not reopen."),
+        Reopen::Started(SignInResult::SignedIn) => {
+            Some("Riot Client reopened. The account is signed in.")
+        }
+        Reopen::Started(_) => Some("Check your sign-in in Riot Client."),
     }
 }
 
@@ -280,13 +293,8 @@ pub fn save_active(name: &str) -> i32 {
                     }
                 }
             }
-            match report.reopen {
-                Reopen::NotAttempted => {}
-                Reopen::Failed => println!("Riot Client did not reopen."),
-                Reopen::Started(SignInResult::SignedIn) => {
-                    println!("Riot Client reopened. The account is signed in.")
-                }
-                Reopen::Started(_) => println!("Check your sign-in in Riot Client."),
+            if let Some(line) = reopen_line(report.reopen) {
+                println!("{line}");
             }
             return i32::from(report.save.is_err());
         }
@@ -380,6 +388,29 @@ mod tests {
         let note = closed_note(true, &SaveError::NoSessionInFile).expect("note");
         assert!(note.contains("Riot Client is closed. Nothing is saved."));
         assert!(note.contains("The session stays in the session file."));
+    }
+
+    #[test]
+    fn the_restart_has_its_own_line() {
+        assert_eq!(reopen_line(Reopen::NotAttempted), None);
+        assert_eq!(
+            reopen_line(Reopen::Failed),
+            Some("Riot Client did not reopen.")
+        );
+        assert_eq!(
+            reopen_line(Reopen::Started(SignInResult::SignedIn)),
+            Some("Riot Client reopened. The account is signed in.")
+        );
+        for result in [
+            SignInResult::OtherAccount,
+            SignInResult::DeadSession,
+            SignInResult::NotKnown,
+        ] {
+            assert_eq!(
+                reopen_line(Reopen::Started(result)),
+                Some("Check your sign-in in Riot Client.")
+            );
+        }
     }
 
     #[test]
