@@ -28,7 +28,7 @@ use std::cell::{Cell, RefCell};
 use std::io::{self, BufRead, Write};
 use std::mem::Discriminant;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use bladesurge_core::riot::api::Puuid;
@@ -150,6 +150,10 @@ const NOTICE_TEXT: &str = "Your sign-in is complete. After Windows Hello, the ap
 const RECOVERY_CTRL_NOTE: &str =
     "Ctrl+C does not work now. The app saves the session and opens Riot Client again.";
 
+/// The note for each press of Ctrl+C after the recovery began to close Riot
+/// Client. The app ignores the press.
+const RECOVERY_PRESSED_NOTE: &str = "The app ignored Ctrl+C. The recovery goes on.";
+
 /// The text for a reopen step.
 const REOPEN_TEXT: &str = "The app opens Riot Client again.";
 
@@ -189,6 +193,8 @@ pub fn exit_code(result: &Result<SwitchOutcome, RunError>) -> i32 {
 static GUARD_ON: AtomicBool = AtomicBool::new(false);
 /// A Ctrl+C or a Ctrl+Break came while the guard was on.
 static PRESSED: AtomicBool = AtomicBool::new(false);
+/// The number of presses while the guard was on.
+static PRESSES: AtomicU32 = AtomicU32::new(0);
 
 /// The handler of the console. It takes only Ctrl+C and Ctrl+Break, and only
 /// while the guard is on. For each other case it gives false, so the next
@@ -196,6 +202,7 @@ static PRESSED: AtomicBool = AtomicBool::new(false);
 extern "system" fn ctrl_handler(kind: u32) -> BOOL {
     if GUARD_ON.load(Ordering::SeqCst) && (kind == CTRL_C_EVENT || kind == CTRL_BREAK_EVENT) {
         PRESSED.store(true, Ordering::SeqCst);
+        PRESSES.fetch_add(1, Ordering::SeqCst);
         BOOL(1)
     } else {
         BOOL(0)
@@ -208,6 +215,7 @@ struct CtrlGuard;
 impl CtrlGuard {
     fn engage() -> Self {
         PRESSED.store(false, Ordering::SeqCst);
+        PRESSES.store(0, Ordering::SeqCst);
         GUARD_ON.store(true, Ordering::SeqCst);
         // SAFETY: The handler is a function with the right type that lives for
         // the whole program. The call adds it to the list of this process.
@@ -219,6 +227,11 @@ impl CtrlGuard {
     /// Tell if a Ctrl+C or a Ctrl+Break came during the guard.
     fn was_pressed(&self) -> bool {
         PRESSED.load(Ordering::SeqCst)
+    }
+
+    /// The number of presses during the guard.
+    fn presses(&self) -> u32 {
+        PRESSES.load(Ordering::SeqCst)
     }
 }
 
@@ -378,6 +391,11 @@ pub struct RecoveryPrinter<W: Write> {
     kind: Cell<Option<Discriminant<ManualStep>>>,
     /// The time left at the last report of the wait.
     last_report: Cell<Option<Duration>>,
+    /// The close began, so the app ignores Ctrl+C.
+    ignoring: Cell<bool>,
+    /// The number of presses that the printer already told. `None` until the
+    /// first look after the close began.
+    told: Cell<Option<u32>>,
 }
 
 impl<W: Write> RecoveryPrinter<W> {
@@ -387,6 +405,21 @@ impl<W: Write> RecoveryPrinter<W> {
             output: RefCell::new(output),
             kind: Cell::new(None),
             last_report: Cell::new(None),
+            ignoring: Cell::new(false),
+            told: Cell::new(None),
+        }
+    }
+
+    /// Tell each press of Ctrl+C that came since the last look, one line for
+    /// each press. `total` is the number of presses until now. The first
+    /// look after the close began only sets the start.
+    pub fn note_presses(&self, total: u32) {
+        if !self.ignoring.get() {
+            return;
+        }
+        let told = self.told.replace(Some(total)).unwrap_or(total);
+        for _ in told..total {
+            self.say(RECOVERY_PRESSED_NOTE);
         }
     }
 
@@ -406,6 +439,7 @@ impl<W: Write> RecoveryPrinter<W> {
                 self.say(&save_step(step));
                 if step == SaveStep::ClosingClient {
                     self.say(RECOVERY_CTRL_NOTE);
+                    self.ignoring.set(true);
                 }
             }
             WorkStep::Reopening(_) => self.say(REOPEN_TEXT),
@@ -516,7 +550,16 @@ fn recover(name: &str, game: Game, record: Expired) -> i32 {
         game,
         record,
     };
-    let result = run_work(&work, &|step| printer.step(step), &|| guard.was_pressed());
+    let result = run_work(
+        &work,
+        &|step| {
+            printer.step(step);
+            printer.note_presses(guard.presses());
+        },
+        &|| guard.was_pressed(),
+    );
+    // A press after the last step comes before the result.
+    printer.note_presses(guard.presses());
     drop(guard);
     for line in recovery_lines(name, &result) {
         println!("{line}");
@@ -982,6 +1025,35 @@ mod tests {
         let order = |part: &str| text.find(part).expect(part);
         assert!(order("starts in 8 s.") < order("prompt 1 of 1"));
         assert!(order("The app writes the vault.") < order(REOPEN_TEXT));
+    }
+
+    #[test]
+    fn each_press_of_ctrl_c_after_the_close_gets_one_line() {
+        let printer = RecoveryPrinter::new(Vec::new());
+        // Before the close: Ctrl+C cancels the wait, so the printer says
+        // nothing about it.
+        printer.step(WorkStep::Manual(ManualStep::SignIn(LEFT)));
+        printer.note_presses(1);
+        assert_eq!(printed(&printer).matches(RECOVERY_PRESSED_NOTE).count(), 0);
+        // The close starts. The first look sets the start.
+        printer.step(WorkStep::Save(SaveStep::ClosingClient));
+        printer.note_presses(1);
+        assert_eq!(printed(&printer).matches(RECOVERY_PRESSED_NOTE).count(), 0);
+        // No new press: no line.
+        printer.note_presses(1);
+        assert_eq!(printed(&printer).matches(RECOVERY_PRESSED_NOTE).count(), 0);
+        // One press, then two presses: one line for each press, one time.
+        printer.note_presses(2);
+        printer.note_presses(2);
+        assert_eq!(printed(&printer).matches(RECOVERY_PRESSED_NOTE).count(), 1);
+        printer.note_presses(4);
+        assert_eq!(printed(&printer).matches(RECOVERY_PRESSED_NOTE).count(), 3);
+    }
+
+    #[test]
+    fn the_note_for_a_press_is_short_and_is_not_a_false_promise() {
+        assert!(RECOVERY_PRESSED_NOTE.split_whitespace().count() <= 20);
+        assert!(!RECOVERY_PRESSED_NOTE.contains("works again"));
     }
 
     #[test]
