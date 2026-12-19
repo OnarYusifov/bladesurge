@@ -20,6 +20,8 @@ mod lol_api;
 mod popup;
 mod popup_model;
 mod popup_view;
+#[cfg(test)]
+mod preferences;
 #[cfg(debug_assertions)]
 mod preview;
 mod processes;
