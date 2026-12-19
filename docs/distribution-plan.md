@@ -10,7 +10,7 @@ Code inspected: `main` at `9b51280`.
 This document plans the complete application. It does not claim that the remaining features work.
 Onar approved the product choices in the interview below.
 Onar approved the sequence and the policies in section 15 on 2026-12-18.
-The design work and the distribution proof come first. The new drawings need his review.
+Onar approved the new Figma screens in #31 on 2026-12-19.
 
 The rules in issue #1 still apply. Onar merges PRs and publishes releases.
 No agent may read a real session value or a production signing key.
@@ -387,7 +387,7 @@ No paid service is necessary for the agreed first distribution.
 Onar reviewed all 13 proposals on 2026-12-18 and approved the full issue order.
 See [#42](https://github.com/OnarYusifov/bladesurge/issues/42) and the [decision log](decisions.md).
 These decisions replace earlier proposals in this plan.
-The new screens still need visual approval in #31.
+Onar approved all new screens in #31 on 2026-12-19. Test the implemented screens in #40.
 
 | Detail | Decision |
 |---|---|
@@ -448,7 +448,7 @@ An unknown result is not a pass.
 ## 17. Release gates
 
 1. Onar approved the plan and section 15 on 2026-12-18. See #42.
-2. Onar approves the missing Figma layouts and text in #31.
+2. Onar approved the Figma screens in #31 on 2026-12-19.
 3. The distribution proof #35 passes without weakening the security requirements.
 4. Each feature PR passes its tests and Onar's review.
 5. The privacy, licence and Riot compatibility reviews have no unresolved release blocker.

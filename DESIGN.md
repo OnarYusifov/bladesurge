@@ -2,9 +2,9 @@
 
 This file is the visual design of the tray popup and the tray icon. Onar selected it on 2026-12-16 (#11). The words come from `docs/glossary.md`.
 
-This document includes the proposed screens for the distribution review in #31.
+This document includes the approved distribution screens from #31.
 See [the distribution plan](docs/distribution-plan.md) and [the Figma audit](docs/figma-distribution-audit.md).
-Onar approved the behavior in #42. The drawings need visual approval before implementation.
+Onar chose the behavior in #42 on 2026-12-18. He approved all new Figma screens in #31 on 2026-12-19.
 In particular, recovery now saves immediately, asks for Hello before the close, and reopens Riot Client.
 Settings stay inside the popup. There is no separate settings window.
 
@@ -262,7 +262,7 @@ Offer the same action after cancellation or defer. Remove it when capture is off
 Do not repeat a prompt for the same sign-in. Never keep a key during a wait.
 
 During recovery, keep the sign-in and second factor in Riot Client. Check the account before the restart notice.
-Show the proposed 10-second timer with Cancel. Cancellation keeps Sign in on the row.
+Show the 10-second timer with Cancel. Cancellation keeps Sign in on the row.
 Before a close, cancel leaves the client open. After the write starts, Close and Esc only hide progress.
 Show the result when the user returns. Keep errors and partial results until the user responds.
 Reopen at the selected game for recovery. Open the home screen for Add account and capture.

@@ -3,6 +3,12 @@
 Each decision has a date, a reason and an issue number.
 Onar can change the defaults.
 
+## Visual review (2026-12-19, #31)
+
+| Topic | Decision | Reason |
+|---|---|---|
+| Distribution screens (#31) | Onar approved all new [Figma screens](figma-distribution-audit.md#7-review-of-the-distribution-screens-31-2026-12-18). | The screens fit the existing popup. The gear sits beside Quit. |
+
 ## Distribution review (2026-12-18, #42)
 
 Onar approved the full issue order after the review of section 15 in #30.
@@ -64,7 +70,7 @@ See #31 for the new drawings and their review status.
 | Report content | Limited events only; no dumps, account details or session data | Reports must not expose secrets. Verify the actual payload. #38 |
 | Delivery | Local checks, one PR per issue, Onar merges and publishes. No CI | Preserve the working agreement. #1, #39 |
 
-The exact capture edge cases, new layouts, report allowlist and update-helper design still need the reviews listed in the plan.
+The report fields and the update helper still need review before production use.
 
 ## Onar decided (2026-12-06, the first brief)
 
