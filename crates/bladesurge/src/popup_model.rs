@@ -14,6 +14,8 @@ use bladesurge_core::riot::save::SaveKind;
 use bladesurge_core::riot::switch::{SwitchOutcome, SwitchStep};
 use bladesurge_core::vault::VaultError;
 
+use crate::preferences::Preferences;
+use crate::setup::{Checks, Games, Page};
 use crate::switch_parts::RunError;
 use crate::ui_text::{self, Button, Message};
 use crate::work::{Work, WorkError, WorkResult, WorkStep};
@@ -86,13 +88,19 @@ pub enum Action {
     Close,
     /// Open the sign-in options of Windows.
     OpenSettings,
-    /// Stop the app.
-    Quit,
+    CheckSetup,
+    Continue,
+    Back,
+    Finish,
+    SkipOptions,
+    OpenList,
+    ReviewSettings,
 }
 
 /// What the popup shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Screen {
+    Setup(Page),
     /// The accounts.
     List,
     /// A switch runs. `None` is the time before the first step.
@@ -108,7 +116,10 @@ pub enum Screen {
     /// The form of a new account, with the text of the field.
     Adding(String),
     /// The account of a row gets a new name.
-    Renaming { row: usize, name: String },
+    Renaming {
+        row: usize,
+        name: String,
+    },
     /// The app asks before it removes this account.
     Removing(String),
     /// A change of the list runs. `None` is the time before the first step.
@@ -162,6 +173,7 @@ pub enum Focus {
     Name,
     /// The button "Add account" of the footer.
     Add,
+    Settings,
     /// The button "Quit" of the footer.
     Quit,
     /// A button of a message or of a form. The number is the position.
@@ -193,6 +205,8 @@ pub enum TrayState {
 #[derive(Clone, Debug)]
 pub struct PopupModel {
     accounts: Accounts,
+    pub preferences: Preferences,
+    pub checks: Checks,
     screen: Screen,
     /// The thread of a switch or of a change runs. It can run a short time
     /// after a cancel.
@@ -206,6 +220,17 @@ impl Default for PopupModel {
     fn default() -> Self {
         Self {
             accounts: Accounts::Names(Vec::new()),
+            preferences: {
+                let mut values = Preferences::default();
+                values.setup_complete = true;
+                values
+            },
+            checks: Checks {
+                windows: true,
+                hello: true,
+                client: true,
+                games: Games::BOTH,
+            },
             screen: Screen::List,
             task_runs: false,
             menu: None,
@@ -215,6 +240,94 @@ impl Default for PopupModel {
 }
 
 impl PopupModel {
+    pub fn show_page(&mut self, page: Page) {
+        self.menu = None;
+        self.focus = None;
+        self.screen = Screen::Setup(page);
+    }
+
+    pub fn open_settings(&mut self) {
+        if self.can_start() && matches!(self.screen, Screen::List) && self.menu.is_none() {
+            self.show_page(Page::Settings);
+        }
+    }
+
+    pub fn loaded(&mut self, values: Preferences, checks: Checks, restored: bool, existing: bool) {
+        self.preferences = values;
+        self.checks = checks;
+        if restored {
+            self.show_page(Page::Restored);
+        } else if !values.setup_complete {
+            self.show_page(checks.page());
+        } else if existing {
+            self.show_page(Page::Existing);
+        } else {
+            self.screen = Screen::List;
+            self.focus = None;
+        }
+    }
+
+    pub fn advance(&mut self) {
+        match self.screen {
+            Screen::Setup(Page::Ready) if self.checks.page() == Page::Ready => {
+                self.show_page(Page::Privacy)
+            }
+            Screen::Setup(Page::Privacy) => self.show_page(Page::Options),
+            Screen::Setup(Page::Restored) => self.show_page(Page::Settings),
+            Screen::Setup(Page::Existing | Page::Complete) if self.preferences.setup_complete => {
+                self.screen = Screen::List;
+                self.focus = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Keep a failed save on the optional step. Only a successful write
+    /// makes the account list available.
+    pub fn finish(&mut self, skip: bool) -> Option<Preferences> {
+        if !matches!(self.screen, Screen::Setup(Page::Options | Page::SaveFailed))
+            || self.checks.page() != Page::Ready
+        {
+            return None;
+        }
+        let mut values = if skip {
+            Preferences::default()
+        } else {
+            self.preferences
+        };
+        values.setup_complete = true;
+        self.show_page(Page::Saving);
+        Some(values)
+    }
+
+    pub fn saved(&mut self, result: Option<Preferences>) {
+        if let Some(values) = result {
+            self.preferences = values;
+            self.show_page(Page::Complete);
+        } else {
+            self.show_page(Page::SaveFailed);
+        }
+    }
+
+    pub fn back(&mut self) -> bool {
+        match self.screen {
+            Screen::Setup(Page::Privacy) => self.show_page(self.checks.page()),
+            Screen::Setup(Page::Options) => self.show_page(Page::Privacy),
+            Screen::Setup(Page::SaveFailed) => self.show_page(Page::Options),
+            Screen::Setup(Page::Settings) if !self.preferences.setup_complete => {
+                self.show_page(self.checks.page());
+            }
+            Screen::Setup(Page::Settings) => {
+                self.screen = Screen::List;
+                self.focus = Some(Focus::Settings);
+                return true;
+            }
+            _ => return false,
+        }
+        self.focus = Some(Focus::Action(0));
+        true
+    }
+
     pub fn screen(&self) -> &Screen {
         &self.screen
     }
@@ -250,7 +363,7 @@ impl PopupModel {
 
     /// Start a switch. Give the target, or `None` when a switch runs.
     pub fn start(&mut self, account: &str, game: Game) -> Option<Target> {
-        if !self.can_start() {
+        if !self.can_start() || !self.checks.games.available(game) {
             return None;
         }
         Some(self.run(Target {
@@ -334,7 +447,10 @@ impl PopupModel {
 
     /// Open the form of a new account.
     pub fn open_form(&mut self) {
-        let can_leave = matches!(self.screen, Screen::Problem(..) | Screen::Renaming { .. });
+        let can_leave = matches!(
+            self.screen,
+            Screen::Problem(..) | Screen::Renaming { .. } | Screen::Setup(Page::Complete)
+        );
         if !self.task_runs && (self.can_start() || can_leave) {
             self.screen = Screen::Adding(String::new());
             self.menu = None;
@@ -451,6 +567,7 @@ impl PopupModel {
             Screen::Adding(_) | Screen::Working(Work::Add(_), _) => {
                 Header::Title(ui_text::ADD_ACCOUNT)
             }
+            Screen::Setup(page) => Header::Title(ui_text::page_title(*page)),
             Screen::Removing(_) => Header::Title(ui_text::REMOVE_ACCOUNT),
             Screen::WorkProblem(work, _) => Header::Title(match work {
                 Work::Add(_) => ui_text::ADD_ACCOUNT,
@@ -572,6 +689,18 @@ impl PopupModel {
         self.menu = None;
         match self.screen {
             Screen::Asking(..) | Screen::Waiting(..) => self.cancel(),
+            Screen::Setup(Page::Settings | Page::Restored) if !self.preferences.setup_complete => {
+                self.show_page(self.checks.page());
+                false
+            }
+            Screen::Setup(page)
+                if !matches!(
+                    page,
+                    Page::Complete | Page::Existing | Page::Settings | Page::Restored
+                ) =>
+            {
+                false
+            }
             Screen::List | Screen::Running(..) | Screen::Working(..) => false,
             _ => {
                 self.screen = Screen::List;
@@ -615,6 +744,7 @@ impl PopupModel {
     /// The message of the screen, if the screen is a message.
     pub fn message(&self) -> Option<Message> {
         match &self.screen {
+            Screen::Setup(page) => Some(ui_text::page(*page)),
             Screen::Waiting(..) => Some(ui_text::game_open()),
             Screen::Asking(_, question) => Some(ui_text::question(*question)),
             Screen::Problem(target, end) => Some(ui_text::problem(end, &target.account)),
@@ -666,13 +796,16 @@ impl PopupModel {
             && let Accounts::Names(names) = &self.accounts
         {
             for row in 0..names.len() {
-                controls.push(Focus::Game(row, Game::Lol));
-                controls.push(Focus::Game(row, Game::Valorant));
+                for game in [Game::Lol, Game::Valorant] {
+                    if self.checks.games.available(game) {
+                        controls.push(Focus::Game(row, game));
+                    }
+                }
                 controls.push(Focus::Menu(row));
             }
             // The result of a switch takes the place of the footer.
             if matches!(self.screen, Screen::List) {
-                controls.extend([Focus::Add, Focus::Quit]);
+                controls.extend([Focus::Add, Focus::Settings, Focus::Quit]);
             }
         }
         controls.push(Focus::Close);
@@ -697,10 +830,30 @@ impl PopupModel {
             (_, Move::Next) => next,
             (_, Move::Previous) => previous,
             (Focus::Game(row, Game::Lol), Move::Left) => Focus::Menu(row),
-            (Focus::Game(row, _), Move::Left) => Focus::Game(row, Game::Lol),
-            (Focus::Game(row, _), Move::Right) => Focus::Game(row, Game::Valorant),
+            (Focus::Game(row, _), Move::Left) => {
+                if self.checks.games.lol {
+                    Focus::Game(row, Game::Lol)
+                } else {
+                    Focus::Menu(row)
+                }
+            }
+            (Focus::Game(row, game), Move::Right) => {
+                if self.checks.games.valorant {
+                    Focus::Game(row, Game::Valorant)
+                } else {
+                    Focus::Game(row, game)
+                }
+            }
             (Focus::Menu(row), Move::Left) => Focus::Menu(row),
-            (Focus::Menu(row), Move::Right) => Focus::Game(row, Game::Lol),
+            (Focus::Menu(row), Move::Right) => {
+                if self.checks.games.lol {
+                    Focus::Game(row, Game::Lol)
+                } else if self.checks.games.valorant {
+                    Focus::Game(row, Game::Valorant)
+                } else {
+                    Focus::Menu(row)
+                }
+            }
             (now @ (Focus::Game(row, _) | Focus::Menu(row)), Move::Down) => {
                 let below = match now {
                     Focus::Game(_, game) => Focus::Game(row + 1, game),
@@ -718,13 +871,12 @@ impl PopupModel {
             (Focus::Game(0, _) | Focus::Menu(0), Move::Up) => Focus::Close,
             (Focus::Game(row, game), Move::Up) => Focus::Game(row - 1, game),
             (Focus::Menu(row), Move::Up) => Focus::Menu(row - 1),
-            // The two buttons of the footer are in one line.
-            (Focus::Add | Focus::Quit, Move::Up) => *controls
+            (Focus::Add | Focus::Settings | Focus::Quit, Move::Up) => *controls
                 .iter()
                 .rev()
                 .find(|control| matches!(control, Focus::Game(..)))
                 .unwrap_or(&Focus::Close),
-            (Focus::Add | Focus::Quit, Move::Down) => Focus::Close,
+            (Focus::Add | Focus::Settings | Focus::Quit, Move::Down) => Focus::Close,
             (_, Move::Down | Move::Right) => next,
             (_, Move::Up | Move::Left) => previous,
         });
@@ -918,6 +1070,123 @@ mod tests {
     }
 
     #[test]
+    fn closing_any_mandatory_page_keeps_the_list_locked() {
+        for page in [
+            Page::Checking,
+            Page::Windows,
+            Page::Client,
+            Page::Hello,
+            Page::Game,
+            Page::Ready,
+            Page::Privacy,
+            Page::Options,
+            Page::Saving,
+            Page::SaveFailed,
+            Page::LoadFailed(crate::preferences::Error::Unsupported),
+        ] {
+            let mut model = list();
+            model.preferences = Preferences::default();
+            model.show_page(page);
+            assert!(!model.popup_closed());
+            assert!(!model.can_start());
+            model.open_form();
+            model.open_settings();
+            assert_eq!(model.screen(), &Screen::Setup(page));
+            if !matches!(page, Page::Options | Page::SaveFailed) {
+                assert!(model.finish(true).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn setup_needs_all_checks_before_it_can_skip_the_options() {
+        let mut model = PopupModel::default();
+        model.checks.hello = false;
+        model.loaded(Preferences::default(), model.checks, false, false);
+        assert_eq!(model.screen(), &Screen::Setup(Page::Hello));
+        model.advance();
+        assert!(model.finish(true).is_none());
+        model.checks.hello = true;
+        model.loaded(Preferences::default(), model.checks, false, false);
+        assert_eq!(model.screen(), &Screen::Setup(Page::Ready));
+        model.advance();
+        assert_eq!(model.screen(), &Screen::Setup(Page::Privacy));
+        assert!(model.finish(true).is_none());
+        model.advance();
+        assert!(model.back());
+        assert_eq!(model.focus(), Some(Focus::Action(0)));
+        model.advance();
+        let values = model.finish(true).unwrap();
+        assert!(values.setup_complete && values.automatic_updates);
+        assert!(!values.send_reports);
+        model.saved(None);
+        assert!(!model.preferences.setup_complete);
+        assert_eq!(model.screen(), &Screen::Setup(Page::SaveFailed));
+        let retry = model.finish(false);
+        model.saved(retry);
+        assert_eq!(model.screen(), &Screen::Setup(Page::Complete));
+        model.advance();
+        assert_eq!(model.screen(), &Screen::List);
+        assert!(model.can_start());
+        model.loaded(values, model.checks, false, false);
+        assert_eq!(model.screen(), &Screen::List);
+    }
+
+    #[test]
+    fn a_recovery_notice_cannot_bypass_first_start() {
+        let mut model = PopupModel::default();
+        model.loaded(Preferences::default(), model.checks, true, false);
+        model.advance();
+        assert_eq!(model.screen(), &Screen::Setup(Page::Settings));
+        model.back();
+        assert_eq!(model.screen(), &Screen::Setup(Page::Ready));
+        model.loaded(Preferences::default(), model.checks, true, false);
+        model.popup_closed();
+        assert_eq!(model.screen(), &Screen::Setup(Page::Ready));
+    }
+
+    #[test]
+    fn an_existing_vault_opens_the_list_without_a_second_setup() {
+        let mut model = list();
+        model.loaded(model.preferences, model.checks, false, true);
+        assert_eq!(model.screen(), &Screen::Setup(Page::Existing));
+        let previous = model.accounts.clone();
+        model.advance();
+        assert_eq!(model.accounts, previous);
+        assert!(model.can_start());
+    }
+
+    #[test]
+    fn the_gear_comes_before_quit_and_back_restores_focus() {
+        for mut model in [PopupModel::default(), list()] {
+            for focus in [Focus::Close, Focus::Quit, Focus::Settings] {
+                model.move_focus(Move::Previous);
+                assert_eq!(model.focus(), Some(focus));
+            }
+            model.open_settings();
+            assert!(!model.can_start());
+            model.move_focus(Move::Next);
+            assert_eq!(model.focus(), Some(Focus::Action(0)));
+            assert!(model.back());
+            assert_eq!(model.focus(), Some(Focus::Settings));
+            model.move_focus(Move::Previous);
+            assert_eq!(model.focus(), Some(Focus::Add));
+        }
+    }
+
+    #[test]
+    fn a_missing_game_has_no_keyboard_or_mouse_action() {
+        let mut model = list();
+        model.checks.games.lol = false;
+        assert!(model.start("Main", Game::Lol).is_none());
+        model.move_focus(Move::Down);
+        assert_eq!(model.focus(), Some(Focus::Game(0, Game::Valorant)));
+        model.move_focus(Move::Left);
+        assert_eq!(model.focus(), Some(Focus::Menu(0)));
+        assert!(model.start("Main", Game::Valorant).is_some());
+    }
+
+    #[test]
     fn the_arrow_keys_move_in_the_list() {
         let mut model = list();
         assert_eq!(model.focus(), None);
@@ -929,6 +1198,7 @@ mod tests {
             (Move::Left, Focus::Menu(1)),
             (Move::Right, Focus::Game(1, Game::Lol)),
             (Move::Down, Focus::Add),
+            (Move::Right, Focus::Settings),
             (Move::Right, Focus::Quit),
             (Move::Up, Focus::Game(1, Game::Valorant)),
             (Move::Up, Focus::Game(0, Game::Valorant)),

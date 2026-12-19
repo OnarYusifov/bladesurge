@@ -152,7 +152,7 @@ fn failed(error: windows::core::Error) -> KeySourceError {
     KeySourceError::Failed(error.code().0)
 }
 
-fn ensure_supported() -> Result<(), KeySourceError> {
+pub fn ensure_supported() -> Result<(), KeySourceError> {
     let supported = KeyCredentialManager::IsSupportedAsync()
         .and_then(|operation| operation.join())
         .map_err(failed)?;

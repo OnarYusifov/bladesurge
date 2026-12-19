@@ -7,9 +7,7 @@
 
 use std::time::Duration;
 
-use bladesurge_core::riot::config::RiotConfig;
 use bladesurge_core::riot::launch::{Game, SignInResult};
-use bladesurge_core::riot::process::{ProcessSource, running_games};
 use bladesurge_core::riot::prompts::{Question, SwitchPrompts};
 use bladesurge_core::riot::save::{SaveError, SaveKind, SaveStep};
 use bladesurge_core::riot::switch::{
@@ -21,7 +19,7 @@ use crate::popup::Backend;
 use crate::popup_model::{
     Accounts, MenuItem, Move, PopupModel, SwitchEnd, SwitchEvent, Target, WorkEnd,
 };
-use crate::processes::ToolhelpProcesses;
+use crate::setup::Page;
 use crate::switch_parts::RunError;
 use crate::work::{HiddenName, Work, WorkError, WorkResult, WorkStep};
 
@@ -53,14 +51,6 @@ fn switch(
 
 fn work(_: &Work, _: &dyn Fn(WorkStep)) -> Result<WorkResult, WorkError> {
     Err(WorkError::Busy)
-}
-
-/// Tell if the preview can open: no game runs, and the list of the processes
-/// can be read.
-pub fn can_open() -> bool {
-    ToolhelpProcesses
-        .list()
-        .is_ok_and(|list| running_games(&list, &RiotConfig::default()).is_empty())
 }
 
 /// Make the state for a screen of the account list.
@@ -133,10 +123,40 @@ fn list_model(screen: &str) -> Option<PopupModel> {
     Some(model)
 }
 
+const SETUP_PAGES: &[(&str, Page)] = &[
+    ("settings", Page::Settings),
+    ("checking", Page::Checking),
+    ("setup", Page::Ready),
+    ("setuphello", Page::Hello),
+    ("setupwindows", Page::Windows),
+    ("setupclient", Page::Client),
+    ("setupgame", Page::Game),
+    ("privacy", Page::Privacy),
+    ("options", Page::Options),
+    ("setupcomplete", Page::Complete),
+    ("existing", Page::Existing),
+    ("restored", Page::Restored),
+    (
+        "newersettings",
+        Page::LoadFailed(crate::preferences::Error::Unsupported),
+    ),
+    ("savefailed", Page::SaveFailed),
+    ("savesettings", Page::Saving),
+];
+
 /// Make the state for a screen. `None` is an unknown name.
 pub fn model(screen: &str) -> Option<PopupModel> {
     let mut model = PopupModel::default();
     model.set_accounts(accounts());
+    if let Some((_, page)) = SETUP_PAGES.iter().find(|(name, _)| *name == screen) {
+        model.preferences.setup_complete = matches!(
+            page,
+            Page::Existing | Page::Complete | Page::Settings | Page::Restored
+        );
+        model.checks.hello = *page != Page::Hello;
+        model.show_page(*page);
+        return Some(model);
+    }
     let step = |step| Some(SwitchEvent::Step(step));
     let failed = |error| Some(SwitchEvent::End(SwitchEnd::Failed(RunError::Switch(error))));
     let finished = |sign_in| {
@@ -148,6 +168,10 @@ pub fn model(screen: &str) -> Option<PopupModel> {
     };
     let event = match screen {
         "list" => return Some(model),
+        "onegame" => {
+            model.checks.games.valorant = false;
+            return Some(model);
+        }
         "focus" => {
             for direction in [Move::Down, Move::Down] {
                 model.move_focus(direction);
@@ -198,7 +222,14 @@ mod tests {
 
     #[test]
     fn each_screen_has_a_state() {
+        for &(name, page) in SETUP_PAGES {
+            assert_eq!(
+                model(name).unwrap().screen(),
+                &crate::popup_model::Screen::Setup(page)
+            );
+        }
         for screen in [
+            "onegame",
             "list",
             "focus",
             "many",

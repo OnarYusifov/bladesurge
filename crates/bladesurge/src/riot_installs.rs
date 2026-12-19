@@ -110,6 +110,33 @@ impl Installs {
         }
     }
 
+    /// Check only the installation roots that Riot Client lists. An old
+    /// directory or a missing icon does not tell us if the game exists.
+    pub fn games(&self) -> crate::setup::Games {
+        let mut games = crate::setup::Games::default();
+        for key in self.associated_client.iter().flat_map(BTreeMap::keys) {
+            let path = Path::new(key);
+            if !path.is_absolute() {
+                continue;
+            }
+            if has_name(path, config::LOL_INSTALL_FOLDER_NAME) {
+                games.lol |= path.join(config::LOL_CLIENT).is_file();
+            } else if has_name(path, config::VALORANT_FOLDER) {
+                games.valorant |= path
+                    .join(config::VALORANT_CHANNEL)
+                    .join(config::VALORANT_CLIENT)
+                    .is_file();
+            } else if has_name(path, config::VALORANT_CHANNEL)
+                && path
+                    .parent()
+                    .is_some_and(|p| has_name(p, config::VALORANT_FOLDER))
+            {
+                games.valorant |= path.join(config::VALORANT_CLIENT).is_file();
+            }
+        }
+        games
+    }
+
     /// The install folders of League of Legends: each key of
     /// `associated_client` whose last part is `folder_name`, in the order of
     /// the keys. The list can hold an old folder that does not exist and the
@@ -323,6 +350,24 @@ mod tests {
         let path = dir.put("live/riotclientservices.EXE", b"x");
         let installs = parse_installs(json(Some(&path), None, &[]).as_bytes()).expect("parse");
         assert!(installs.client_path(NAME).is_ok());
+    }
+
+    #[test]
+    fn only_a_game_with_a_client_in_the_install_list_is_available() {
+        let dir = TempDir::new();
+        let lol = dir.0.join(config::LOL_INSTALL_FOLDER_NAME);
+        let val = dir.0.join(config::VALORANT_FOLDER);
+        let live = val.join(config::VALORANT_CHANNEL);
+        fs::create_dir_all(&lol).unwrap();
+        fs::create_dir_all(&live).unwrap();
+        let installs = parse_installs(json(None, None, &[&lol, &live]).as_bytes()).unwrap();
+        assert_eq!(installs.games(), crate::setup::Games::default());
+        fs::write(live.join(config::VALORANT_CLIENT), []).unwrap();
+        assert!(installs.games().valorant);
+        assert!(!installs.games().lol);
+        fs::write(lol.join(config::LOL_CLIENT), []).unwrap();
+        let roots = parse_installs(json(None, None, &[&lol, &val]).as_bytes()).unwrap();
+        assert_eq!(roots.games(), crate::setup::Games::BOTH);
     }
 
     #[test]
