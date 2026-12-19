@@ -190,7 +190,7 @@ The wait for the sign-in shows `Bladesurge waits for the sign-in`.
 | Your sign-in is complete | After Windows Hello, Bladesurge will restart Riot Client to save your session. | Cancel |
 | This is not `<account>` | Riot Client is signed in to a different account. Sign in to `<account>`. | Try again, Cancel |
 
-After a cancel, the account row shows `Dead session` and the button `Sign in`. The button starts the switch again and does not ask the question about the sign-in.
+After a cancel, the account row shows `Dead session` and the button `Sign in`. The button starts the switch again. It does not ask the question about the sign-in if the session file names the same account.
 
 The header is `Restore session` during the wait and `Save session` after the gesture. The tray icon shows attention while the app waits for Onar.
 
@@ -206,6 +206,7 @@ The other screens of a recovery (#15):
 | Session saved | `<account>` has a new session. Bladesurge could not check the sign-in. Check Riot Client before you try again. | Check again, Close |
 | Session not saved | The reason from the core. Then: Your saved accounts did not change. Riot Client is open again. | Try again, Close |
 | The wait ended | Riot Client is open. Bladesurge did not save a new session. | Sign in, Close |
+| Session saved | `<account>` has a new session. Riot Client asks for the sign-in again. Use Sign in on the account row. | Close |
 | Could not find Riot Client | Check your installation. Then try again. | Try again, Close |
 | Could not confirm the close | Bladesurge did not save your session. Check whether Riot Client is still open. | Try again, Close |
 

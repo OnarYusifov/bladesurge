@@ -16,8 +16,9 @@ A review of the first version found defects. Onar approved the plan for the corr
 | Topic | Decision | Reason |
 |---|---|---|
 | The same session file (#15) | In a recovery, the app does not save a session file with the same bytes as the dead record. Before the close, this applies when Riot Client tells that it does not keep the sign-in. After the close, it applies always | A sign-in without "Stay signed in" leaves the dead copy in the file. The app must not save it again and report a success. |
-| The button `Sign in` (#15) | The button starts the switch again. For an account with the dead mark, the app answers "yes" to the question about the sign-in and does not show it | The file holds the dead copy of the same account. In a rare case, the file can hold a session of a different account that Riot Client refused for a short time. Then that session is not saved. |
-| The dead mark (#15) | The mark is only in the memory of the app. It goes away at a quit | The vault needs no new field. The next switch finds the dead session again. |
+| The button `Sign in` (#15) | The button starts the switch again. The app answers "yes" to the question about the sign-in by itself only if the session file names the account of the dead record. In each other case, the question shows | The file then holds the refused session of the same account, and the switch restores that account. A session of a different account is never removed without the question. |
+| The dead mark (#15) | The mark keeps the PUUID of the dead record in the memory of the app, until the recovery or a quit | The check of the row above needs it. The PUUID does not go into a log or a file. |
+| The dead mark at a quit (#15) | The mark is only in the memory of the app. It goes away at a quit | The vault needs no new field. The next switch finds the dead session again. |
 | Quit during the restart (#15) | "Quit" is on while Riot Client reopens | The vault and the session files do not change at that time. |
 | `Open client` (#15) | If Riot Client runs already, the app starts nothing and examines the sign-in | The app never starts a second client. |
 | The wait for the sign-in (#15) | The wait has a maximum of 10 minutes. It continues if Riot Client closes and opens again | Riot Client can restart during a sign-in. |

@@ -219,7 +219,7 @@ The save has no question and no forced stop: with a game or the LoL client open,
 3. A different account stops the recovery. Nothing changes.
 4. The app shows a notice for 10 seconds. A cancel leaves Riot Client open and saves nothing.
 5. The save sequence above runs. It replaces only the record of the selected account.
-6. The session file must be new. If its bytes are the same as the dead record, the app does not save it. This occurs when Onar signs in without "Stay signed in".
+6. The session file must be new. If its bytes are the same as the dead record, the app does not save it. This occurs when Onar signs in without "Stay signed in". If Riot Client tells that it does not keep the sign-in, the app examines this before the close, and nothing closes.
 7. Riot Client starts again at the selected game. Onar presses Play.
 
 **Restore** (an account comes out of the vault):
