@@ -55,6 +55,8 @@ pub trait ClientStarter {
 
     /// Start Riot Client for the game with the given launch arguments. The
     /// app finds the path of the program. It must not wait for the exit.
+    fn start_home(&self) -> Result<(), StartError>;
+
     fn start(&self, game: Game, args: &[String]) -> Result<(), StartError>;
 }
 
@@ -92,6 +94,7 @@ enum Look {
     SignedIn(bool),
     /// The sign-in prompt.
     Prompt,
+    SecondFactor,
     /// No clear answer.
     Nothing,
 }
@@ -124,7 +127,8 @@ fn look(deps: &SignInDeps<'_>, expected: &Puuid) -> Look {
             Ok(puuid) => Look::SignedIn(puuid.expose().eq_ignore_ascii_case(expected.expose())),
             Err(_) => Look::Nothing,
         },
-        SessionKind::NeedsCredentials | SessionKind::NeedsMultifactor => Look::Prompt,
+        SessionKind::NeedsCredentials => Look::Prompt,
+        SessionKind::NeedsMultifactor => Look::SecondFactor,
         SessionKind::Other => Look::Nothing,
     }
 }
@@ -144,7 +148,7 @@ pub fn wait_for_sign_in(deps: &SignInDeps<'_>, expected: &Puuid) -> SignInResult
         match look(deps, expected) {
             Look::SignedIn(true) => return SignInResult::SignedIn,
             Look::SignedIn(false) => return SignInResult::OtherAccount,
-            Look::Prompt => {
+            Look::Prompt | Look::SecondFactor => {
                 let since = *prompt_since.get_or_insert(elapsed);
                 if elapsed.saturating_sub(since) >= config.dead_session_stable {
                     return SignInResult::DeadSession;
@@ -158,4 +162,61 @@ pub fn wait_for_sign_in(deps: &SignInDeps<'_>, expected: &Puuid) -> SignInResult
         deps.clock.sleep(interval);
         elapsed += interval;
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManualStep {
+    SignIn(Duration),
+    SecondFactor(Duration),
+    Notice(Duration),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManualError {
+    Cancelled,
+    WrongAccount,
+    Timeout,
+}
+
+/// Wait without a vault or a key. The caller must recheck the account
+/// after the notice and again after the gesture.
+pub fn wait_for_manual_sign_in(
+    deps: &SignInDeps<'_>,
+    expected: &Puuid,
+    mut show: impl FnMut(ManualStep) -> bool,
+) -> Result<(), ManualError> {
+    let config = deps.config;
+    let interval = config.manual_sign_in_poll.max(Duration::from_millis(1));
+    let mut elapsed = Duration::ZERO;
+    let start = deps.clock.now_unix();
+    loop {
+        let left = config.manual_sign_in_wait.saturating_sub(elapsed);
+        if left.is_zero() {
+            return Err(ManualError::Timeout);
+        }
+        let status = match look(deps, expected) {
+            Look::SignedIn(true) => break,
+            Look::SignedIn(false) => return Err(ManualError::WrongAccount),
+            Look::SecondFactor => ManualStep::SecondFactor(left),
+            Look::Nothing | Look::Prompt => ManualStep::SignIn(left),
+        };
+        if !show(status) {
+            return Err(ManualError::Cancelled);
+        }
+        let wait = left.min(interval);
+        deps.clock.sleep(wait);
+        elapsed = (elapsed + wait).max(Duration::from_secs(
+            deps.clock.now_unix().saturating_sub(start),
+        ));
+    }
+    let mut left = config.restart_notice;
+    while !left.is_zero() {
+        if !show(ManualStep::Notice(left)) {
+            return Err(ManualError::Cancelled);
+        }
+        let wait = left.min(Duration::from_secs(1));
+        deps.clock.sleep(wait);
+        left -= wait;
+    }
+    Ok(())
 }

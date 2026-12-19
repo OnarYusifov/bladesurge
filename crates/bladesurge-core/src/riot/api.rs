@@ -40,6 +40,7 @@ pub struct PuuidError;
 ///
 /// The memory is erased on drop. The type has no `Display`. Its `Debug` shows
 /// a placeholder. [`Puuid::expose`] gives the value.
+#[derive(PartialEq, Eq)]
 pub struct Puuid(Zeroizing<String>);
 
 impl Puuid {

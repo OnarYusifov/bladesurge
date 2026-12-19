@@ -12,9 +12,10 @@ use super::api::{
 };
 use super::config::RiotConfig;
 use super::files::{self, FilesError, SessionFileSource, SessionOwner};
+use super::launch::{self, ClientStarter, Game, SignInDeps, SignInResult};
 use super::lockfile::{self, LockfileError, LockfileSource};
 use super::process::{self, Clock, ProcessError, ProcessSource, WaitResult};
-use crate::vault::{KeySource, Session, Vault, VaultError, VaultStore};
+use crate::vault::{AccountId, KeySource, Session, Vault, VaultError, VaultStore};
 
 /// The things that the save needs from the outside.
 pub struct SaveDeps<'a> {
@@ -59,6 +60,8 @@ pub enum SaveStep {
 pub trait SaveObserver {
     /// A step starts.
     fn step(&self, step: SaveStep);
+    /// The vault has closed. Only the result and the expected identity remain.
+    fn reopening(&self, _saved: bool) {}
 }
 
 /// An observer that does nothing.
@@ -254,6 +257,96 @@ pub fn save_active<K: KeySource, S: VaultStore>(
     vault: &Vault<K, S>,
     name: &str,
 ) -> Result<SaveOutcome, SaveError> {
+    save_checked(deps, vault, name, None, &mut None)
+}
+
+/// Recovery must update exactly the record selected by the original switch.
+pub struct Recovery<'a> {
+    pub id: AccountId,
+    pub expected: &'a Puuid,
+    pub game: Game,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reopen {
+    /// No confirmed close. Never start a second client.
+    NotAttempted,
+    Failed,
+    Started(SignInResult),
+}
+
+pub struct SaveReport {
+    pub save: Result<SaveOutcome, SaveError>,
+    pub reopen: Reopen,
+    pub expected: Option<Puuid>,
+}
+
+/// Use the same transaction for a manual save and recovery. Let the unlocked
+/// vault and all session buffers drop before starting the client.
+pub fn save_and_reopen<K: KeySource, S: VaultStore>(
+    deps: &SaveDeps<'_>,
+    vault: &Vault<K, S>,
+    name: &str,
+    starter: &dyn ClientStarter,
+    recovery: Option<Recovery<'_>>,
+) -> SaveReport {
+    let mut closed_for = None;
+    let save = save_checked(deps, vault, name, recovery.as_ref(), &mut closed_for);
+    let Some(expected) = closed_for else {
+        return SaveReport {
+            save,
+            reopen: Reopen::NotAttempted,
+            expected: None,
+        };
+    };
+    deps.observer.reopening(save.is_ok());
+    let sign_in = SignInDeps {
+        config: deps.config,
+        lockfile: deps.lockfile,
+        processes: deps.processes,
+        api: deps.api,
+        clock: deps.clock,
+    };
+    let reopen = reopen_client(&sign_in, starter, recovery.map(|r| r.game), &expected);
+    SaveReport {
+        save,
+        reopen,
+        expected: Some(expected),
+    }
+}
+
+pub fn reopen_client(
+    deps: &SignInDeps<'_>,
+    starter: &dyn ClientStarter,
+    game: Option<Game>,
+    expected: &Puuid,
+) -> Reopen {
+    let Ok(list) = deps.processes.list() else {
+        return Reopen::Failed;
+    };
+    if !process::running_games(&list, deps.config).is_empty()
+        || !process::running_lol_clients(&list, deps.config).is_empty()
+        || !process::running_clients(&list, deps.config).is_empty()
+    {
+        return Reopen::Failed;
+    }
+    let started = match game {
+        Some(game) => starter.start(game, &deps.config.launch_args(game)),
+        None => starter.start_home(),
+    };
+    match started {
+        Err(_) => Reopen::Failed,
+        Ok(()) => Reopen::Started(launch::wait_for_sign_in(deps, expected)),
+    }
+}
+
+fn save_checked<K: KeySource, S: VaultStore>(
+    deps: &SaveDeps<'_>,
+    vault: &Vault<K, S>,
+    name: &str,
+    recovery: Option<&Recovery<'_>>,
+    closed_for: &mut Option<Puuid>,
+) -> Result<SaveOutcome, SaveError> {
     let config = deps.config;
     validate_name(name, config)?;
 
@@ -274,7 +367,13 @@ pub fn save_active<K: KeySource, S: VaultStore>(
     if before.is_some() != vault_exists {
         return Err(SaveError::VaultChanged);
     }
+    if recovery.is_some() && !vault_exists {
+        return Err(SaveError::VaultChanged);
+    }
     let (_, expected, _) = signed_in(deps)?;
+    if recovery.is_some_and(|r| !r.expected.expose().eq_ignore_ascii_case(expected.expose())) {
+        return Err(SaveError::SessionOfOtherAccount);
+    }
     deps.observer.step(SaveStep::UnlockPrompt {
         prompt: 1,
         of: if vault_exists { 1 } else { 2 },
@@ -297,6 +396,11 @@ pub fn save_active<K: KeySource, S: VaultStore>(
             .session(&row.id)
             .is_some_and(|session| session.puuid == expected.expose())
     });
+    if let Some(recovery) = recovery
+        && !existing.is_some_and(|row| row.id == recovery.id && row.name == name)
+    {
+        return Err(SaveError::VaultChanged);
+    }
     if existing.is_none() && rows.iter().any(|row| row.name == name) {
         return Err(SaveError::NameInUse);
     }
@@ -331,6 +435,7 @@ pub fn save_active<K: KeySource, S: VaultStore>(
         return Err(SaveError::QuitNotConfirmed);
     }
 
+    *closed_for = Some(expected);
     deps.observer.step(SaveStep::ReadingFiles);
     let session_files =
         files::read_save_files(deps.files, deps.clock, config).map_err(SaveError::Files)?;
@@ -340,7 +445,7 @@ pub fn save_active<K: KeySource, S: VaultStore>(
         .find(|f| f.path.eq_ignore_ascii_case(&path))
         .filter(|f| files::holds_session(&f.bytes))
         .ok_or(SaveError::NoSessionInFile)?;
-    check_owner(&main.bytes, &puuid, persist_login)?;
+    check_owner(&main.bytes, &puuid, persist_login && recovery.is_none())?;
     if before != snapshot()? {
         return Err(SaveError::VaultChanged);
     }

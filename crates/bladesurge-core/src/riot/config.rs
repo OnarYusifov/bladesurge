@@ -94,6 +94,9 @@ pub struct RiotConfig {
     /// session is dead. Riot Client can show the prompt for a short time
     /// while it restores a session.
     pub dead_session_stable: Duration,
+    pub manual_sign_in_wait: Duration,
+    pub manual_sign_in_poll: Duration,
+    pub restart_notice: Duration,
     /// The maximum number of files in one save.
     pub max_files: usize,
     /// The maximum size of all files in one save, in bytes.
@@ -130,6 +133,9 @@ impl Default for RiotConfig {
             result_wait: Duration::from_secs(45),
             result_poll_interval: Duration::from_millis(500),
             dead_session_stable: Duration::from_secs(5),
+            manual_sign_in_wait: Duration::from_secs(600),
+            manual_sign_in_poll: Duration::from_secs(2),
+            restart_notice: Duration::from_secs(10),
             max_files: 256,
             max_total_bytes: 16 * 1024 * 1024,
             name_min_len: 1,

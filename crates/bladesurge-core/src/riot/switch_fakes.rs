@@ -493,6 +493,12 @@ impl ClientStarter for Sim {
         }
     }
 
+    fn start_home(&self) -> Result<(), StartError> {
+        self.event("home");
+        self.add_process(2000, "Riot Client.exe");
+        Ok(())
+    }
+
     fn start(&self, game: Game, args: &[String]) -> Result<(), StartError> {
         self.event("start");
         if let Some(error) = self.start_error.get() {
