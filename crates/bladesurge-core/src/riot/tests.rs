@@ -289,6 +289,24 @@ fn a_second_save_of_the_same_account_replaces_the_record() {
 }
 
 #[test]
+fn a_record_whose_puuid_differs_only_by_case_is_found_and_replaced() {
+    let world = World::new();
+    *world.script.puuid.borrow_mut() = "ABCDEF00-0000-4000-8000-000000000000".to_owned();
+    let vault = vault_with("abcdef00-0000-4000-8000-000000000000", NAME);
+    let outcome = world.save(&vault, "Another name").expect("save");
+    assert_eq!(
+        outcome,
+        SaveOutcome {
+            name: NAME.to_owned(),
+            kind: SaveKind::Replaced
+        }
+    );
+    let rows = vault.unlock().expect("unlock").index().to_vec();
+    assert_eq!(rows.len(), 1, "no second record");
+    assert_eq!(rows[0].name, NAME);
+}
+
+#[test]
 fn a_new_account_with_a_used_name_gives_name_in_use() {
     let world = World::new();
     let vault = vault_with(OTHER_PUUID, NAME);

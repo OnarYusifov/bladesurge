@@ -440,7 +440,7 @@ fn save_checked<K: KeySource, S: VaultStore>(
     let existing = rows.iter().find(|row| {
         unlocked
             .session(&row.id)
-            .is_some_and(|session| session.puuid == expected.expose())
+            .is_some_and(|session| session.puuid.eq_ignore_ascii_case(expected.expose()))
     });
     if let Some(recovery) = recovery
         && !existing.is_some_and(|row| row.id == recovery.id && row.name == name)
@@ -451,7 +451,7 @@ fn save_checked<K: KeySource, S: VaultStore>(
         return Err(SaveError::NameInUse);
     }
     let (api, puuid, persist_login) = signed_in(deps)?;
-    if puuid.expose() != expected.expose() {
+    if !puuid.expose().eq_ignore_ascii_case(expected.expose()) {
         return Err(SaveError::SessionOfOtherAccount);
     }
 
