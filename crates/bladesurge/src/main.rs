@@ -66,6 +66,7 @@ const BACKEND: Backend = Backend {
     switch: |target, prompts, observer| {
         switch_parts::run_switch(&target.account, target.game, prompts, observer)
     },
+    names_account: switch_parts::main_file_names,
     work: work::run_work,
 };
 

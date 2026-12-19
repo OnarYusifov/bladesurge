@@ -532,7 +532,17 @@ fn restart_result(restart: &Restart) -> Message {
                     &[button("Done", Action::Close)],
                 );
             }
-            if restart.result == Reopen::Failed {
+            if restart.result == Reopen::Started(SignInResult::DeadSession) {
+                // Riot Client asks for the sign-in again. A new check would
+                // show the same: the user must sign in again.
+                Message::problem(
+                    SAVED,
+                    format!(
+                        "{saved}. Riot Client asks for the sign-in again. Use Sign in on the account row."
+                    ),
+                    &[CLOSE],
+                )
+            } else if restart.result == Reopen::Failed {
                 Message::problem(
                     SAVED,
                     format!("{saved}. {launch} You can try to open it again."),
@@ -1179,6 +1189,25 @@ mod tests {
             "Riot Client is open. Bladesurge did not save this session."
         );
         assert_eq!(message.actions, vec![TRY_AGAIN, CLOSE]);
+    }
+
+    #[test]
+    fn a_saved_recovery_that_ends_at_the_sign_in_again_has_only_a_close() {
+        for game in [None, Some(Game::Valorant)] {
+            let end = restart(
+                named(SaveKind::Replaced),
+                Reopen::Started(SignInResult::DeadSession),
+                game,
+            );
+            let message = work_problem(&recover(), &end);
+            assert_eq!(message.title, "Session saved");
+            assert_eq!(
+                message.text,
+                "Main#EUW has a new session. Riot Client asks for the sign-in again. Use Sign in on the account row."
+            );
+            assert_eq!(message.actions, vec![CLOSE]);
+            assert!(message.is_problem);
+        }
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use bladesurge_core::riot::api::Puuid;
 use bladesurge_core::riot::launch::ManualStep;
 use bladesurge_core::riot::prompts::SwitchPrompts;
 use bladesurge_core::riot::switch::{SwitchObserver, SwitchOutcome};
@@ -36,6 +37,10 @@ use crate::work::{Work, WorkError, WorkResult, WorkStep};
 pub type RunSwitch =
     fn(&Target, &dyn SwitchPrompts, &dyn SwitchObserver) -> Result<SwitchOutcome, RunError>;
 
+/// The function that tells if the main session file names an account. The
+/// switch uses it to answer the dead-session question by itself.
+pub type NamesAccount = fn(&Puuid) -> bool;
+
 /// The function that changes the account list. It blocks.
 pub type RunWork = fn(&Work, &dyn Fn(WorkStep), &dyn Fn() -> bool) -> Result<WorkResult, WorkError>;
 
@@ -46,6 +51,8 @@ pub struct Backend {
     pub accounts: fn() -> Accounts,
     /// Run a switch.
     pub switch: RunSwitch,
+    /// Tell if the main session file names an account.
+    pub names_account: NamesAccount,
     /// Add, rename or remove an account.
     pub work: RunWork,
 }
@@ -346,7 +353,16 @@ fn run(target: Target, cx: &mut App) {
     let state = cx.global_mut::<AppState>();
     let gate = Arc::clone(&state.gate);
     let switch = state.backend.switch;
-    state.task = Some(switch_task::start(target, gate, sender, switch));
+    let names_account = state.backend.names_account;
+    let dead_owner = state.model.dead_owner(&target.account);
+    state.task = Some(switch_task::start(
+        target,
+        dead_owner,
+        names_account,
+        gate,
+        sender,
+        switch,
+    ));
     use_events(events, cx);
 }
 
@@ -379,13 +395,6 @@ fn use_event(event: SwitchEvent, cx: &mut App) {
     let state = cx.global_mut::<AppState>();
     if state.manual_log.should_log(&event) {
         log(&format!("switch: {event:?}"));
-    }
-    if state.model.answers_yes(&event) {
-        log("switch: the dead row answers yes");
-        if let Some(task) = &state.task {
-            task.confirm();
-        }
-        return;
     }
     let is_work_end = matches!(event, SwitchEvent::WorkEnd(_));
     let is_end = is_work_end || matches!(event, SwitchEvent::End(_));

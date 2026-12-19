@@ -31,6 +31,7 @@ pub const PREVIEW_TIME: Duration = Duration::from_secs(6);
 pub const BACKEND: Backend = Backend {
     accounts,
     switch,
+    names_account,
     work,
 };
 
@@ -48,6 +49,11 @@ fn switch(
     _: &dyn SwitchObserver,
 ) -> Result<SwitchOutcome, RunError> {
     Err(RunError::Switch(SwitchError::Cancelled))
+}
+
+/// The preview has no session file: no account is named.
+fn names_account(_: &Puuid) -> bool {
+    false
 }
 
 fn work(_: &Work, _: &dyn Fn(WorkStep), _: &dyn Fn() -> bool) -> Result<WorkResult, WorkError> {

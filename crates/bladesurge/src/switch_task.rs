@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use bladesurge_core::riot::api::Puuid;
 use bladesurge_core::riot::prompts::{Question, SwitchPrompts, WaitControl};
 use bladesurge_core::riot::switch::{SwitchObserver, SwitchOutcome, SwitchStep};
 use futures::channel::mpsc::UnboundedSender;
@@ -109,13 +110,18 @@ impl SwitchTask {
 }
 
 /// The switch side: it sends the questions and waits for the answers.
-struct TaskPrompts {
+struct TaskPrompts<C> {
     events: UnboundedSender<SwitchEvent>,
     answers: Receiver<bool>,
     cancelled: Arc<AtomicBool>,
+    /// The account of the dead record of this switch, if the user selected
+    /// "Sign in" for it.
+    dead_owner: Option<Arc<Puuid>>,
+    /// Tells if the main session file names the account of the argument.
+    owns: C,
 }
 
-impl SwitchPrompts for TaskPrompts {
+impl<C: Fn(&Puuid) -> bool> SwitchPrompts for TaskPrompts<C> {
     fn wait_for_game(&self, left: Duration) -> WaitControl {
         let sent = self.events.unbounded_send(SwitchEvent::Wait(left));
         if sent.is_err() || self.cancelled.load(Ordering::SeqCst) {
@@ -126,12 +132,28 @@ impl SwitchPrompts for TaskPrompts {
     }
 
     /// Wait for the answer. No popup, no answer and a cancel mean "no".
+    ///
+    /// The question "Riot Client asks for a sign-in" has no use when the
+    /// user selected "Sign in" for the dead account, and the main session
+    /// file still holds the session of that same account. Then the answer is
+    /// "yes" and the popup shows no question. In each other case the user
+    /// answers.
     fn ask(&self, question: Question) -> bool {
-        if self.cancelled.load(Ordering::SeqCst)
-            || self
-                .events
-                .unbounded_send(SwitchEvent::Ask(question))
-                .is_err()
+        if self.cancelled.load(Ordering::SeqCst) {
+            return false;
+        }
+        if question == Question::SessionDead
+            && self
+                .dead_owner
+                .as_deref()
+                .is_some_and(|owner| (self.owns)(owner))
+        {
+            return true;
+        }
+        if self
+            .events
+            .unbounded_send(SwitchEvent::Ask(question))
+            .is_err()
         {
             return false;
         }
@@ -177,13 +199,19 @@ impl SwitchObserver for TaskObserver {
 
 /// Start a switch on its own thread. `run` is the real switch or a fake one.
 /// The last event is always `End`, also after a panic.
-pub fn start<F>(
+///
+/// `dead_owner` is the account of the dead record, when the user selected
+/// "Sign in" for it. `owns` tells if the main session file names an account.
+pub fn start<F, C>(
     target: Target,
+    dead_owner: Option<Arc<Puuid>>,
+    owns: C,
     gate: Arc<QuitGate>,
     events: UnboundedSender<SwitchEvent>,
     run: F,
 ) -> SwitchTask
 where
+    C: Fn(&Puuid) -> bool + Send + 'static,
     F: FnOnce(&Target, &dyn SwitchPrompts, &dyn SwitchObserver) -> Result<SwitchOutcome, RunError>
         + Send
         + 'static,
@@ -194,6 +222,8 @@ where
         events: events.clone(),
         answers: receiver,
         cancelled: Arc::clone(&cancelled),
+        dead_owner,
+        owns,
     };
     let observer = TaskObserver {
         events: events.clone(),
@@ -271,6 +301,127 @@ mod tests {
         }
     }
 
+    /// A check that finds no owner in the session file.
+    fn never(_: &Puuid) -> bool {
+        false
+    }
+
+    fn owner() -> Option<Arc<Puuid>> {
+        Some(Arc::new(Puuid::parse("synthetic-puuid").expect("a PUUID")))
+    }
+
+    /// A switch that asks one question and gives the answer as its result.
+    fn ask_question(
+        question: Question,
+    ) -> impl FnOnce(&Target, &dyn SwitchPrompts, &dyn SwitchObserver) -> Result<SwitchOutcome, RunError>
+    {
+        move |_, prompts, _| {
+            if prompts.ask(question) {
+                Ok(GOOD)
+            } else {
+                Err(RunError::Switch(SwitchError::Declined))
+            }
+        }
+    }
+
+    #[test]
+    fn a_dead_question_with_an_owner_in_the_file_gets_yes_and_no_event() {
+        let (sender, mut events) = unbounded();
+        let _task = start(
+            target(),
+            owner(),
+            |puuid: &Puuid| puuid.expose() == "synthetic-puuid",
+            Arc::default(),
+            sender,
+            ask_question(Question::SessionDead),
+        );
+        assert_eq!(
+            next(&mut events),
+            SwitchEvent::End(SwitchEnd::Finished(GOOD))
+        );
+    }
+
+    #[test]
+    fn a_dead_question_with_another_owner_in_the_file_goes_to_the_user() {
+        for yes in [true, false] {
+            let (sender, mut events) = unbounded();
+            let task = start(
+                target(),
+                owner(),
+                never,
+                Arc::default(),
+                sender,
+                ask_question(Question::SessionDead),
+            );
+            assert_eq!(next(&mut events), SwitchEvent::Ask(Question::SessionDead));
+            if yes {
+                task.confirm();
+                assert_eq!(
+                    next(&mut events),
+                    SwitchEvent::End(SwitchEnd::Finished(GOOD))
+                );
+            } else {
+                task.cancel();
+                assert!(matches!(
+                    next(&mut events),
+                    SwitchEvent::End(SwitchEnd::Failed(_))
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn a_dead_question_with_no_dead_owner_goes_to_the_user() {
+        let (sender, mut events) = unbounded();
+        let _task = start(
+            target(),
+            None,
+            |_: &Puuid| true,
+            Arc::default(),
+            sender,
+            ask_question(Question::SessionDead),
+        );
+        assert_eq!(next(&mut events), SwitchEvent::Ask(Question::SessionDead));
+    }
+
+    #[test]
+    fn another_question_with_a_dead_owner_goes_to_the_user() {
+        let (sender, mut events) = unbounded();
+        let _task = start(
+            target(),
+            owner(),
+            |_: &Puuid| true,
+            Arc::default(),
+            sender,
+            ask_question(Question::MatchOpen),
+        );
+        assert_eq!(next(&mut events), SwitchEvent::Ask(Question::MatchOpen));
+    }
+
+    #[test]
+    fn a_cancel_beats_the_answer_of_the_dead_owner() {
+        let (sender, mut events) = unbounded();
+        let (go, gone) = channel::<()>();
+        let task = start(
+            target(),
+            owner(),
+            |_: &Puuid| true,
+            Arc::default(),
+            sender,
+            move |_, prompts, _| {
+                gone.recv().expect("go");
+                assert!(!prompts.ask(Question::SessionDead));
+                Err(RunError::Switch(SwitchError::Declined))
+            },
+        );
+        task.cancel();
+        go.send(()).expect("go");
+        assert_eq!(
+            next(&mut events),
+            SwitchEvent::End(SwitchEnd::Failed(RunError::Switch(SwitchError::Declined)))
+        );
+    }
+
     fn next(events: &mut UnboundedReceiver<SwitchEvent>) -> SwitchEvent {
         block_on(events.next()).expect("event")
     }
@@ -285,11 +436,18 @@ mod tests {
             SwitchStep::RestoringSession,
             SwitchStep::WaitingForSignIn,
         ];
-        let _task = start(target(), gate, sender, move |target, _, observer| {
-            assert_eq!(target.account, "Smurf#TR");
-            steps.into_iter().for_each(|step| observer.step(step));
-            Ok(GOOD)
-        });
+        let _task = start(
+            target(),
+            None,
+            never,
+            gate,
+            sender,
+            move |target, _, observer| {
+                assert_eq!(target.account, "Smurf#TR");
+                steps.into_iter().for_each(|step| observer.step(step));
+                Ok(GOOD)
+            },
+        );
         for step in steps {
             assert_eq!(next(&mut events), SwitchEvent::Step(step));
         }
@@ -316,7 +474,7 @@ mod tests {
     fn the_answer_goes_back_to_the_switch() {
         for yes in [true, false] {
             let (sender, mut events) = unbounded();
-            let task = start(target(), Arc::default(), sender, ask_once);
+            let task = start(target(), None, never, Arc::default(), sender, ask_once);
             assert_eq!(next(&mut events), SwitchEvent::Ask(Question::MatchOpen));
             let expected = if yes {
                 task.confirm();
@@ -333,7 +491,14 @@ mod tests {
     fn a_question_with_no_popup_is_a_no() {
         // The popup side is gone: the task is dropped.
         let (sender, mut events) = unbounded();
-        drop(start(target(), Arc::default(), sender, ask_once));
+        drop(start(
+            target(),
+            None,
+            never,
+            Arc::default(),
+            sender,
+            ask_once,
+        ));
         assert_eq!(next(&mut events), SwitchEvent::Ask(Question::MatchOpen));
         assert_eq!(
             next(&mut events),
@@ -345,15 +510,22 @@ mod tests {
     fn a_cancel_ends_the_wait_and_each_question_after_it() {
         let (sender, mut events) = unbounded();
         let (go, gone) = channel::<()>();
-        let task = start(target(), Arc::default(), sender, move |_, prompts, _| {
-            let left = Duration::from_secs(2);
-            assert_eq!(prompts.wait_for_game(left), WaitControl::Continue);
-            gone.recv().expect("go");
-            assert_eq!(prompts.wait_for_game(left), WaitControl::Cancel);
-            assert!(!prompts.ask(Question::MatchOpen));
-            assert!(prompts.is_cancelled());
-            Err(RunError::Switch(SwitchError::WaitCancelled))
-        });
+        let task = start(
+            target(),
+            None,
+            never,
+            Arc::default(),
+            sender,
+            move |_, prompts, _| {
+                let left = Duration::from_secs(2);
+                assert_eq!(prompts.wait_for_game(left), WaitControl::Continue);
+                gone.recv().expect("go");
+                assert_eq!(prompts.wait_for_game(left), WaitControl::Cancel);
+                assert!(!prompts.ask(Question::MatchOpen));
+                assert!(prompts.is_cancelled());
+                Err(RunError::Switch(SwitchError::WaitCancelled))
+            },
+        );
         let wait = SwitchEvent::Wait(Duration::from_secs(2));
         assert_eq!(next(&mut events), wait);
         task.cancel();
@@ -371,10 +543,17 @@ mod tests {
     fn a_panic_gives_an_end_and_opens_the_gate() {
         let (sender, mut events) = unbounded();
         let gate = Arc::new(QuitGate::default());
-        let _task = start(target(), Arc::clone(&gate), sender, |_, _, observer| {
-            observer.step(SwitchStep::ClosingClient);
-            panic!("a panic of the test");
-        });
+        let _task = start(
+            target(),
+            None,
+            never,
+            Arc::clone(&gate),
+            sender,
+            |_, _, observer| {
+                observer.step(SwitchStep::ClosingClient);
+                panic!("a panic of the test");
+            },
+        );
         assert_eq!(
             next(&mut events),
             SwitchEvent::Step(SwitchStep::ClosingClient)
@@ -396,11 +575,18 @@ mod tests {
         assert!(gate.try_quit());
         let erased = Arc::new(AtomicBool::new(false));
         let secret = Secret(Arc::clone(&erased));
-        let _task = start(target(), gate, sender, move |_, _, observer| {
-            let _secret = secret;
-            observer.step(SwitchStep::ClosingClient);
-            unreachable!("the close must not start");
-        });
+        let _task = start(
+            target(),
+            None,
+            never,
+            gate,
+            sender,
+            move |_, _, observer| {
+                let _secret = secret;
+                observer.step(SwitchStep::ClosingClient);
+                unreachable!("the close must not start");
+            },
+        );
         assert_eq!(next(&mut events), SwitchEvent::End(SwitchEnd::Crashed));
         assert!(erased.load(Ordering::SeqCst));
     }
