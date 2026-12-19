@@ -12,10 +12,13 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::riot_start::RiotClientStarter;
 use bladesurge_core::riot::config::RiotConfig;
+use bladesurge_core::riot::launch::{ClientStarter, SignInDeps, SignInResult};
 use bladesurge_core::riot::process::Clock;
 use bladesurge_core::riot::save::{
-    SaveDeps, SaveError, SaveKind, SaveObserver, SaveOutcome, SaveStep, save_active as run_save,
+    Recovery, Reopen, SaveDeps, SaveError, SaveKind, SaveObserver, SaveOutcome, SaveReport,
+    SaveStep, save_and_reopen,
 };
 use bladesurge_core::vault::{IndexEntry, Vault, VaultError};
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
@@ -178,13 +181,19 @@ pub enum RealSaveError {
     Busy,
     /// The folder for the local app data is not known.
     NoLocalAppData,
-    /// The save failed.
-    Save(SaveError),
+    /// The app cannot verify the path for the restart.
+    NoClient,
 }
 
 /// Close Riot Client and save the active account into the real vault. The
 /// command and the popup use this function. It blocks.
-pub fn real_save(name: &str, observer: &dyn SaveObserver) -> Result<SaveOutcome, RealSaveError> {
+pub fn real_save(
+    name: &str,
+    observer: &dyn SaveObserver,
+    recovery: Option<Recovery<'_>>,
+) -> Result<SaveReport, RealSaveError> {
+    let starter = starter().ok_or(RealSaveError::NoClient)?;
+    starter.check().map_err(|_| RealSaveError::NoClient)?;
     let _one = single_instance::acquire(config::CHANGE_MUTEX_NAME).ok_or(RealSaveError::Busy)?;
     let local = std::env::var_os(config::LOCAL_APP_DATA_VAR)
         .map(PathBuf::from)
@@ -202,7 +211,11 @@ pub fn real_save(name: &str, observer: &dyn SaveObserver) -> Result<SaveOutcome,
     // in this run, so one source that can make the key is correct there. Do
     // not copy this for a vault that exists: an unlock of such a vault must
     // use `KeyMode::OpenOnly`.
-    let mode = if vault_path.exists() {
+    let mode = if recovery.is_some()
+        || vault_path
+            .try_exists()
+            .map_err(|_| RealSaveError::NoLocalAppData)?
+    {
         KeyMode::OpenOnly
     } else {
         KeyMode::CreateIfMissing
@@ -218,7 +231,26 @@ pub fn real_save(name: &str, observer: &dyn SaveObserver) -> Result<SaveOutcome,
         clock: &SystemClock,
         observer,
     };
-    run_save(&deps, &vault, name).map_err(RealSaveError::Save)
+    Ok(save_and_reopen(&deps, &vault, name, &starter, recovery))
+}
+
+pub fn starter() -> Option<RiotClientStarter> {
+    let program_data = std::env::var_os(config::PROGRAM_DATA_VAR).map(PathBuf::from)?;
+    Some(RiotClientStarter::from_program_data(&program_data))
+}
+
+/// A manual wait or a later status check never opens the vault.
+pub fn with_client<T>(run: impl FnOnce(&SignInDeps<'_>) -> T) -> Result<T, RealSaveError> {
+    let local = std::env::var_os(config::LOCAL_APP_DATA_VAR)
+        .map(PathBuf::from)
+        .ok_or(RealSaveError::NoLocalAppData)?;
+    Ok(run(&SignInDeps {
+        config: &RiotConfig::default(),
+        lockfile: &RiotLockfile::from_local_app_data(&local),
+        processes: &ToolhelpProcesses,
+        api: &UreqConnector,
+        clock: &SystemClock,
+    }))
 }
 
 /// The command `--save-active`. Give the exit code of the program: 0 for a
@@ -228,24 +260,41 @@ pub fn save_active(name: &str) -> i32 {
         close_began: Cell::new(false),
     };
     println!(
-        "This command closes Riot Client. Close the game first. Windows Hello asks for your gesture."
+        "This command restarts Riot Client after Windows Hello. The first save can need two gestures. Close the game first."
     );
-    match real_save(name, &observer) {
-        Ok(outcome) => {
-            for line in outcome_lines(&outcome, name) {
-                println!("{line}");
+    match real_save(name, &observer, None) {
+        Ok(report) => {
+            match &report.save {
+                Ok(outcome) => {
+                    for line in outcome_lines(outcome, name) {
+                        println!("{line}");
+                    }
+                }
+                Err(error) => {
+                    println!("{error}");
+                    if report.reopen == Reopen::NotAttempted
+                        && let Some(note) = closed_note(observer.close_began.get(), error)
+                    {
+                        println!("{note}");
+                    }
+                }
             }
-            return 0;
+            match report.reopen {
+                Reopen::NotAttempted => {}
+                Reopen::Failed => println!("Riot Client did not reopen."),
+                Reopen::Started(SignInResult::SignedIn) => {
+                    println!("Riot Client reopened. The account is signed in.")
+                }
+                Reopen::Started(_) => println!("Check your sign-in in Riot Client."),
+            }
+            return i32::from(report.save.is_err());
         }
         Err(RealSaveError::Busy) => println!("{}", RunError::Busy),
         Err(RealSaveError::NoLocalAppData) => {
             println!("The app cannot find the folder for the local app data.");
         }
-        Err(RealSaveError::Save(error)) => {
-            println!("{error}");
-            if let Some(note) = closed_note(observer.close_began.get(), &error) {
-                println!("{note}");
-            }
+        Err(RealSaveError::NoClient) => {
+            println!("The app cannot find Riot Client. Nothing changed.")
         }
     }
     1

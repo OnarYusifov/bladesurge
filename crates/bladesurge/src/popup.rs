@@ -4,6 +4,7 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use bladesurge_core::riot::prompts::SwitchPrompts;
@@ -35,7 +36,7 @@ pub type RunSwitch =
     fn(&Target, &dyn SwitchPrompts, &dyn SwitchObserver) -> Result<SwitchOutcome, RunError>;
 
 /// The function that changes the account list. It blocks.
-pub type RunWork = fn(&Work, &dyn Fn(WorkStep)) -> Result<WorkResult, WorkError>;
+pub type RunWork = fn(&Work, &dyn Fn(WorkStep), &dyn Fn() -> bool) -> Result<WorkResult, WorkError>;
 
 /// The work behind the popup. The preview has a synthetic one.
 #[derive(Clone, Copy)]
@@ -57,6 +58,7 @@ pub struct AppState {
     model: PopupModel,
     store: Option<Store>,
     task: Option<SwitchTask>,
+    cancel_work: Arc<AtomicBool>,
     gate: Arc<QuitGate>,
     popup: Option<WindowHandle<PopupView>>,
     /// GPUI makes the window now, and no handle exists.
@@ -80,6 +82,7 @@ impl AppState {
             model: PopupModel::default(),
             store: None,
             task: None,
+            cancel_work: Arc::default(),
             gate: Arc::default(),
             popup: None,
             is_opening: false,
@@ -197,7 +200,10 @@ fn act(action: Action, cx: &mut App) {
             refresh_tray(cx);
         }
         Action::Cancel => {
-            if state.model.cancel()
+            if state.model.can_cancel_recovery() {
+                state.cancel_work.store(true, Ordering::SeqCst);
+                state.model.cancel_recovery();
+            } else if state.model.cancel()
                 && let Some(task) = &state.task
             {
                 task.cancel();
@@ -330,7 +336,12 @@ fn run_work(work: Work, cx: &mut App) {
     let (sender, events) = mpsc::unbounded();
     let state = cx.global_mut::<AppState>();
     let gate = Arc::clone(&state.gate);
-    switch_task::start_work(work, gate, sender, state.backend.work);
+    state.cancel_work = Arc::default();
+    let cancelled = Arc::clone(&state.cancel_work);
+    let run = state.backend.work;
+    switch_task::start_work(work, gate, sender, move |work, step| {
+        run(work, step, &|| cancelled.load(Ordering::SeqCst))
+    });
     use_events(events, cx);
 }
 
@@ -353,6 +364,13 @@ fn use_event(event: SwitchEvent, cx: &mut App) {
     state.model.apply(event);
     if is_end {
         state.task = None;
+    }
+    if is_end
+        && !is_work_end
+        && let Some(recovery) = state.model.begin_recovery()
+    {
+        run_work(recovery, cx);
+        return;
     }
     if is_work_end {
         // Read the names again, also after an error: the vault tells what is

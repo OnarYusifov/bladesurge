@@ -49,7 +49,7 @@ fn switch(
     Err(RunError::Switch(SwitchError::Cancelled))
 }
 
-fn work(_: &Work, _: &dyn Fn(WorkStep)) -> Result<WorkResult, WorkError> {
+fn work(_: &Work, _: &dyn Fn(WorkStep), _: &dyn Fn() -> bool) -> Result<WorkResult, WorkError> {
     Err(WorkError::Busy)
 }
 

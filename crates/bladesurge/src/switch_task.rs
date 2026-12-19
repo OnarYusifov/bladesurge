@@ -153,6 +153,19 @@ struct TaskObserver {
 }
 
 impl SwitchObserver for TaskObserver {
+    fn expired(
+        &self,
+        id: bladesurge_core::vault::AccountId,
+        expected: bladesurge_core::riot::api::Puuid,
+    ) {
+        let _ = self
+            .events
+            .unbounded_send(SwitchEvent::Expired(crate::work::Expired {
+                id,
+                expected: Arc::new(expected),
+            }));
+    }
+
     fn step(&self, step: SwitchStep) {
         self.gate.mark(matches!(
             step,

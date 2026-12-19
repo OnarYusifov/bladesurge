@@ -15,7 +15,9 @@ use crate::preferences::{Error, Preferences};
 use crate::save_cmd::closed_note;
 use crate::setup::Page;
 use crate::switch_parts::RunError;
-use crate::work::{Work, WorkError, WorkStep};
+use crate::work::{Restart, Work, WorkError, WorkResult, WorkStep};
+use bladesurge_core::riot::launch::{ManualError, ManualStep};
+use bladesurge_core::riot::save::Reopen;
 
 pub const BACK: &str = "Back";
 pub const SETTINGS: &str = "Settings";
@@ -158,7 +160,11 @@ pub const NAME_HELP: &str = "The name is not encrypted. Do not use a secret.";
 pub const NAME_IN_USE: &str = "Another account has this name. Use a different name.";
 /// The same in the footer, for a rename. The space there is small.
 pub const NAME_IN_USE_SHORT: &str = "Another account has this name.";
-pub const FORM_TEXT: &str = "Riot Client closes for the save. Windows Hello asks for your gesture.";
+pub const FORM_TEXT: &str = "After Windows Hello, Bladesurge restarts Riot Client to save the account. The first save can need two gestures.";
+pub const RECOVER: &str = "Restore session";
+pub const SAVE_SESSION: &str = "Save session";
+pub const DEAD: &str = "Dead session";
+pub const SIGN_IN: &str = "Sign in";
 pub const WAITS: &str = "Bladesurge waits";
 /// The text before the first step, while the switch looks at the processes.
 const CHECKS: &str = "Bladesurge checks Riot Client";
@@ -264,6 +270,9 @@ const GESTURE: &str = "Use your Windows Hello gesture";
 pub fn work_step(step: Option<WorkStep>) -> String {
     match step {
         None => CHECKS.to_owned(),
+        Some(WorkStep::Manual(ManualStep::Notice(_))) => "Windows Hello starts in".to_owned(),
+        Some(WorkStep::Manual(_)) => "Waiting for sign-in".to_owned(),
+        Some(WorkStep::Reopening(_)) => "Checking Riot Client".to_owned(),
         Some(WorkStep::Save(SaveStep::ClosingClient | SaveStep::WaitingForExit)) => {
             "Riot Client closes".to_owned()
         }
@@ -452,14 +461,131 @@ pub fn remove_question(name: &str) -> Message {
     )
 }
 
+pub fn saving(work: &Work, step: Option<WorkStep>) -> Option<Message> {
+    let hide = button("Hide", Action::Close);
+    Some(match step {
+        Some(WorkStep::Manual(ManualStep::SecondFactor(_))) => Message::new(
+            "Complete your sign-in",
+            "Approve the request in Riot Client. Bladesurge will check the account when you finish.",
+            &[CANCEL],
+        ),
+        Some(WorkStep::Manual(ManualStep::Notice(_))) => Message::new(
+            "Your sign-in is complete",
+            "After Windows Hello, Bladesurge will restart Riot Client to save your session.",
+            &[CANCEL],
+        ),
+        Some(WorkStep::Manual(ManualStep::SignIn(_))) | None
+            if matches!(work, Work::Recover { .. }) =>
+        {
+            Message::new(
+                "Sign in to Riot Client",
+                format!(
+                    "Sign in to {}. Select \u{201c}Stay signed in\u{201d}.",
+                    work.account()
+                ),
+                &[CANCEL],
+            )
+        }
+        Some(WorkStep::Reopening(saved)) => Message::new(
+            if saved {
+                "Session saved"
+            } else {
+                "Session not saved"
+            },
+            "Bladesurge is opening Riot Client. This can take a moment.",
+            &[hide],
+        ),
+        Some(WorkStep::Save(SaveStep::Writing | SaveStep::ReadingFiles)) => Message::new(
+            "Saving your session",
+            "Riot Client closed. Bladesurge will reopen it after the save.",
+            &[hide],
+        ),
+        Some(WorkStep::Save(_)) if matches!(work, Work::Recover { .. }) => Message::new(
+            "Restarting Riot Client",
+            "Bladesurge will save your session and reopen Riot Client.",
+            &[hide],
+        ),
+        _ => return None,
+    })
+}
+
+fn restart_result(restart: &Restart) -> Message {
+    let title = if restart.saved {
+        "Session saved"
+    } else {
+        "Session not saved"
+    };
+    match restart.result {
+        Reopen::Started(SignInResult::SignedIn) if restart.saved => {
+            let text = match restart.game {
+                Some(game) => format!(
+                    "Bladesurge saved your session. Riot Client is open at {}. Press Play.",
+                    game_name(game)
+                ),
+                None => "Bladesurge saved your session. Riot Client is open again.".to_owned(),
+            };
+            Message::new(
+                "Your session is ready",
+                text,
+                &[button("Done", Action::Close)],
+            )
+        }
+        Reopen::Failed => Message::problem(
+            title,
+            if restart.saved {
+                "Riot Client did not reopen. You can try to open it again."
+            } else {
+                "Your saved accounts did not change. Riot Client did not reopen."
+            },
+            &[button("Open client", Action::TryAgain), CLOSE],
+        ),
+        Reopen::Started(_) if !restart.saved => Message::problem(
+            title,
+            "Your saved accounts did not change. Riot Client is open again.",
+            &[TRY_AGAIN, CLOSE],
+        ),
+        _ => Message::problem(
+            title,
+            "Bladesurge could not check the sign-in. Check Riot Client before you try again.",
+            &[button("Check again", Action::TryAgain), CLOSE],
+        ),
+    }
+}
+
 /// The message for a change of the list that is not good.
 pub fn work_problem(work: &Work, end: &WorkEnd) -> Message {
     let title = match work {
         Work::Add(_) => "The account is not saved",
+        Work::Check(..) => "Check Riot Client",
+        Work::Recover { .. } => "Session not saved",
         Work::Rename { .. } => "The name did not change",
         Work::Remove(_) => "The account is not removed",
     };
     match end {
+        WorkEnd::Finished(WorkResult::Restart(result)) => restart_result(result),
+        WorkEnd::Failed(WorkError::Manual(ManualError::WrongAccount)) => Message::problem(
+            format!("This is not {}", work.account()),
+            format!(
+                "Riot Client is signed in to a different account. Sign in to {}.",
+                work.account()
+            ),
+            &[TRY_AGAIN, CANCEL],
+        ),
+        WorkEnd::Failed(WorkError::Manual(ManualError::Timeout)) => Message::problem(
+            "The wait ended",
+            "Riot Client is open. Bladesurge did not save a new session.",
+            &[button(SIGN_IN, Action::TryAgain), CLOSE],
+        ),
+        WorkEnd::Failed(WorkError::Manual(ManualError::Cancelled)) => Message::new(
+            "Sign-in cancelled",
+            "Your saved accounts did not change.",
+            &[CLOSE],
+        ),
+        WorkEnd::Failed(WorkError::NoClient) => Message::problem(
+            "Could not find Riot Client",
+            "Check your installation. Then try again.",
+            &[TRY_AGAIN, CLOSE],
+        ),
         WorkEnd::Failed(WorkError::Busy) => busy(),
         WorkEnd::Failed(WorkError::Save { error, close_began }) => {
             save_error(title, error, *close_began)
@@ -496,6 +622,11 @@ fn account_error(title: &'static str, error: &AccountError) -> Message {
 
 fn save_error(title: &'static str, error: &SaveError, close_began: bool) -> Message {
     match error {
+        SaveError::QuitNotConfirmed | SaveError::ClientStillRuns => Message::problem(
+            "Could not confirm the close",
+            "Bladesurge did not save your session. Check whether Riot Client is still open.",
+            &[TRY_AGAIN, CLOSE],
+        ),
         SaveError::NotSignedIn | SaveError::ClientNotRunning => Message::problem(
             "No account is signed in",
             "Sign in to Riot Client with “Stay signed in”. Then try again.",
@@ -518,7 +649,7 @@ fn save_error(title: &'static str, error: &SaveError, close_began: bool) -> Mess
         ),
         SaveError::Cancelled => Message::problem(
             "The unlock was cancelled",
-            "Nothing is saved, and Riot Client is closed. Start Riot Client. It signs in again. Then add the account.",
+            "Riot Client stays open. Your saved accounts did not change.",
             &[CLOSE],
         ),
         SaveError::Vault(VaultError::HelloUnavailable) if !close_began => no_hello(),

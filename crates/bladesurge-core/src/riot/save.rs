@@ -62,6 +62,9 @@ pub trait SaveObserver {
     fn step(&self, step: SaveStep);
     /// The vault has closed. Only the result and the expected identity remain.
     fn reopening(&self, _saved: bool) {}
+    fn cancelled(&self) -> bool {
+        false
+    }
 }
 
 /// An observer that does nothing.
@@ -374,6 +377,9 @@ fn save_checked<K: KeySource, S: VaultStore>(
     if recovery.is_some_and(|r| !r.expected.expose().eq_ignore_ascii_case(expected.expose())) {
         return Err(SaveError::SessionOfOtherAccount);
     }
+    if deps.observer.cancelled() {
+        return Err(SaveError::Cancelled);
+    }
     deps.observer.step(SaveStep::UnlockPrompt {
         prompt: 1,
         of: if vault_exists { 1 } else { 2 },
@@ -409,6 +415,9 @@ fn save_checked<K: KeySource, S: VaultStore>(
         return Err(SaveError::SessionOfOtherAccount);
     }
 
+    if deps.observer.cancelled() {
+        return Err(SaveError::Cancelled);
+    }
     // From here on, the client closes. This is the first change.
     deps.observer.step(SaveStep::ClosingClient);
     let quit_result = api.quit();

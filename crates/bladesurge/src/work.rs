@@ -3,8 +3,13 @@
 //! [`run_work`] blocks, because it waits for Riot Client and for the Windows
 //! Hello gesture. Do not call it on the thread of the UI.
 
+use bladesurge_core::riot::api::Puuid;
+use bladesurge_core::riot::launch::{self, Game, ManualError, ManualStep, SignInResult};
+use bladesurge_core::riot::save::{Recovery, Reopen, reopen_client};
+use bladesurge_core::vault::AccountId;
 use std::cell::Cell;
 use std::fmt;
+use std::sync::Arc;
 
 use bladesurge_core::accounts::{AccountError, remove_account, rename_account};
 use bladesurge_core::riot::config::RiotConfig;
@@ -20,13 +25,38 @@ use crate::vault_file::FileVaultStore;
 
 type RealVault = Vault<HelloKeySource, FileVaultStore>;
 
+/// The task keeps only the expected identity while the user signs in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Expired {
+    pub id: AccountId,
+    pub expected: Arc<Puuid>,
+}
+
+/// Use this result for a retry that must not save a second time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Restart {
+    pub saved: bool,
+    pub game: Option<Game>,
+    pub expected: Arc<Puuid>,
+    pub result: Reopen,
+}
+
 /// One change of the account list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Work {
     /// Save the active account under this name.
     Add(String),
+    Recover {
+        name: String,
+        game: Game,
+        record: Expired,
+    },
+    Check(Box<Work>, Restart),
     /// Change the name of an account.
-    Rename { from: String, to: String },
+    Rename {
+        from: String,
+        to: String,
+    },
     /// Remove an account.
     Remove(String),
 }
@@ -37,6 +67,8 @@ impl Work {
         match self {
             Self::Add(name) | Self::Remove(name) => name,
             Self::Rename { from, .. } => from,
+            Self::Recover { name, .. } => name,
+            Self::Check(previous, _) => previous.account(),
         }
     }
 }
@@ -46,6 +78,8 @@ impl Work {
 pub enum WorkStep {
     /// A step of the save of an account.
     Save(SaveStep),
+    Manual(ManualStep),
+    Reopening(bool),
     /// A rename or a remove asks for the gesture.
     Unlock,
     /// A rename or a remove writes the vault.
@@ -58,7 +92,7 @@ impl WorkStep {
     pub fn is_critical(self) -> bool {
         !matches!(
             self,
-            Self::Unlock | Self::Save(SaveStep::UnlockPrompt { .. })
+            Self::Unlock | Self::Manual(_) | Self::Save(SaveStep::UnlockPrompt { .. })
         )
     }
 }
@@ -79,6 +113,7 @@ impl fmt::Debug for HiddenName {
 pub enum WorkResult {
     /// The account is in the vault. The name is the name in the vault.
     Saved(HiddenName, SaveKind),
+    Restart(Restart),
     Renamed,
     Removed,
 }
@@ -90,9 +125,14 @@ pub enum WorkError {
     Busy,
     /// The folder for the local app data is not known.
     NoLocalAppData,
+    NoClient,
+    Manual(ManualError),
     /// The save failed. `close_began` tells that the app asked Riot Client to
     /// close before that.
-    Save { error: SaveError, close_began: bool },
+    Save {
+        error: SaveError,
+        close_began: bool,
+    },
     /// The rename or the remove failed.
     Account(AccountError),
 }
@@ -101,9 +141,16 @@ pub enum WorkError {
 struct Steps<'a> {
     step: &'a dyn Fn(WorkStep),
     close_began: Cell<bool>,
+    cancelled: &'a dyn Fn() -> bool,
 }
 
 impl SaveObserver for Steps<'_> {
+    fn cancelled(&self) -> bool {
+        (self.cancelled)()
+    }
+    fn reopening(&self, saved: bool) {
+        (self.step)(WorkStep::Reopening(saved));
+    }
     fn step(&self, step: SaveStep) {
         if step == SaveStep::ClosingClient {
             self.close_began.set(true);
@@ -112,21 +159,62 @@ impl SaveObserver for Steps<'_> {
     }
 }
 
-/// Save the active account.
-fn add(name: &str, step: &dyn Fn(WorkStep)) -> Result<WorkResult, WorkError> {
+impl From<RealSaveError> for WorkError {
+    fn from(error: RealSaveError) -> Self {
+        match error {
+            RealSaveError::Busy => Self::Busy,
+            RealSaveError::NoLocalAppData => Self::NoLocalAppData,
+            RealSaveError::NoClient => Self::NoClient,
+        }
+    }
+}
+
+fn save(
+    name: &str,
+    step: &dyn Fn(WorkStep),
+    recovery: Option<Recovery<'_>>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<WorkResult, WorkError> {
     let steps = Steps {
         step,
+        cancelled,
         close_began: Cell::new(false),
     };
-    match save_cmd::real_save(name, &steps) {
-        Ok(outcome) => Ok(WorkResult::Saved(HiddenName(outcome.name), outcome.kind)),
-        Err(RealSaveError::Busy) => Err(WorkError::Busy),
-        Err(RealSaveError::NoLocalAppData) => Err(WorkError::NoLocalAppData),
-        Err(RealSaveError::Save(error)) => Err(WorkError::Save {
-            error,
-            close_began: steps.close_began.get(),
-        }),
+    let game = recovery.as_ref().map(|r| r.game);
+    let report = save_cmd::real_save(name, &steps, recovery)?;
+    if let Some(expected) = report.expected
+        && (game.is_some()
+            || report.save.is_err()
+            || report.reopen != Reopen::Started(SignInResult::SignedIn))
+    {
+        return Ok(WorkResult::Restart(Restart {
+            saved: report.save.is_ok(),
+            expected: Arc::new(expected),
+            game,
+            result: report.reopen,
+        }));
     }
+    let outcome = report.save.map_err(|error| WorkError::Save {
+        error,
+        close_began: steps.close_began.get(),
+    })?;
+    Ok(WorkResult::Saved(HiddenName(outcome.name), outcome.kind))
+}
+
+fn check_restart(previous: &Restart, step: &dyn Fn(WorkStep)) -> Result<WorkResult, WorkError> {
+    let _one = single_instance::acquire(config::CHANGE_MUTEX_NAME).ok_or(WorkError::Busy)?;
+    step(WorkStep::Reopening(previous.saved));
+    let result = save_cmd::with_client(|deps| match previous.result {
+        Reopen::Failed => match save_cmd::starter() {
+            Some(starter) => reopen_client(deps, &starter, previous.game, &previous.expected),
+            None => Reopen::Failed,
+        },
+        _ => Reopen::Started(launch::wait_for_sign_in(deps, &previous.expected)),
+    })?;
+    Ok(WorkResult::Restart(Restart {
+        result,
+        ..previous.clone()
+    }))
 }
 
 /// Open the real vault and change it.
@@ -147,9 +235,36 @@ fn change(
 }
 
 /// Run a change with the real vault and the real Riot Client.
-pub fn run_work(work: &Work, step: &dyn Fn(WorkStep)) -> Result<WorkResult, WorkError> {
+pub fn run_work(
+    work: &Work,
+    step: &dyn Fn(WorkStep),
+    cancelled: &dyn Fn() -> bool,
+) -> Result<WorkResult, WorkError> {
     match work {
-        Work::Add(name) => add(name, step),
+        Work::Add(name) => save(name, step, None, cancelled),
+        Work::Check(_, previous) => check_restart(previous, step),
+        Work::Recover { name, game, record } => {
+            save_cmd::with_client(|deps| {
+                launch::wait_for_manual_sign_in(deps, &record.expected, |now| {
+                    step(WorkStep::Manual(now));
+                    !cancelled()
+                })
+            })?
+            .map_err(WorkError::Manual)?;
+            if cancelled() {
+                return Err(WorkError::Manual(ManualError::Cancelled));
+            }
+            save(
+                name,
+                step,
+                Some(Recovery {
+                    id: record.id,
+                    expected: &record.expected,
+                    game: *game,
+                }),
+                cancelled,
+            )
+        }
         Work::Rename { from, to } => change(step, |vault, on_write| {
             rename_account(vault, &RiotConfig::default(), from, to, on_write)
         })

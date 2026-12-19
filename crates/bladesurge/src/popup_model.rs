@@ -4,6 +4,9 @@
 //! switch change it. The model also tells what the view must do with the
 //! popup: keep it open, or close it.
 
+use bladesurge_core::riot::launch::{ManualError, SignInResult};
+use bladesurge_core::riot::save::{Reopen, SaveStep};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use bladesurge_core::accounts::is_valid_name;
@@ -55,6 +58,7 @@ pub enum WorkEnd {
 /// debug text goes into the log, so no variant shows a name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SwitchEvent {
+    Expired(crate::work::Expired),
     /// A step starts.
     Step(SwitchStep),
     /// A game is open. The time is the time that is left.
@@ -205,6 +209,8 @@ pub enum TrayState {
 #[derive(Clone, Debug)]
 pub struct PopupModel {
     accounts: Accounts,
+    expired: Option<crate::work::Expired>,
+    dead: HashMap<String, Game>,
     pub preferences: Preferences,
     pub checks: Checks,
     screen: Screen,
@@ -220,6 +226,8 @@ impl Default for PopupModel {
     fn default() -> Self {
         Self {
             accounts: Accounts::Names(Vec::new()),
+            expired: None,
+            dead: HashMap::new(),
             preferences: {
                 let mut values = Preferences::default();
                 values.setup_complete = true;
@@ -347,6 +355,9 @@ impl PopupModel {
 
     /// Put the accounts of the vault into the list.
     pub fn set_accounts(&mut self, accounts: Accounts) {
+        if let Accounts::Names(names) = &accounts {
+            self.dead.retain(|name, _| names.contains(name));
+        }
         self.accounts = accounts;
         self.menu = None;
         self.focus = None;
@@ -373,6 +384,7 @@ impl PopupModel {
     }
 
     fn run(&mut self, target: Target) -> Target {
+        self.expired = None;
         self.screen = Screen::Running(target.clone(), None);
         self.task_runs = true;
         self.menu = None;
@@ -518,6 +530,41 @@ impl PopupModel {
         Some(self.run_work(work))
     }
 
+    pub fn dead_game(&self, name: &str) -> Option<Game> {
+        self.dead.get(name).copied()
+    }
+
+    pub fn begin_recovery(&mut self) -> Option<Work> {
+        let record = self.expired.take()?;
+        let Screen::Problem(target, SwitchEnd::Finished(outcome)) = &self.screen else {
+            return None;
+        };
+        if outcome.sign_in != SignInResult::DeadSession {
+            return None;
+        }
+        let work = Work::Recover {
+            name: target.account.clone(),
+            game: target.game,
+            record,
+        };
+        self.dead.insert(target.account.clone(), target.game);
+        Some(self.run_work(work))
+    }
+
+    pub fn can_cancel_recovery(&self) -> bool {
+        matches!(
+            self.screen,
+            Screen::Working(Work::Recover { .. }, None | Some(WorkStep::Manual(_)))
+        )
+    }
+
+    pub fn cancel_recovery(&mut self) {
+        if self.can_cancel_recovery() {
+            self.screen = Screen::List;
+            self.focus = None;
+        }
+    }
+
     fn run_work(&mut self, work: Work) -> Work {
         self.screen = Screen::Working(work.clone(), None);
         self.task_runs = true;
@@ -530,10 +577,17 @@ impl PopupModel {
         if self.task_runs {
             return None;
         }
-        let Screen::WorkProblem(work, _) = &self.screen else {
+        let Screen::WorkProblem(work, end) = &self.screen else {
             return None;
         };
-        let work = work.clone();
+        let work = match end {
+            WorkEnd::Finished(WorkResult::Restart(result))
+                if matches!(result.result, Reopen::Failed) || result.saved =>
+            {
+                Work::Check(Box::new(work.clone()), result.clone())
+            }
+            _ => work.clone(),
+        };
         Some(self.run_work(work))
     }
 
@@ -542,9 +596,32 @@ impl PopupModel {
         let Screen::Working(work, _) = &self.screen else {
             return;
         };
+        let work = if let Work::Check(previous, _) = work {
+            previous.as_ref()
+        } else {
+            work
+        };
         self.screen = match end {
-            WorkEnd::Finished(WorkResult::Saved(name, kind)) => Screen::Saved(name.0, kind),
-            WorkEnd::Finished(WorkResult::Renamed | WorkResult::Removed) => Screen::List,
+            WorkEnd::Finished(WorkResult::Saved(name, kind)) => {
+                self.dead.remove(&name.0);
+                Screen::Saved(name.0, kind)
+            }
+            WorkEnd::Failed(WorkError::Manual(ManualError::Cancelled)) => Screen::List,
+            WorkEnd::Finished(WorkResult::Restart(ref restart)) => {
+                if restart.saved {
+                    self.dead.remove(work.account());
+                }
+                Screen::WorkProblem(work.clone(), end)
+            }
+            WorkEnd::Finished(WorkResult::Renamed) => {
+                if let Work::Rename { from, to } = work
+                    && let Some(game) = self.dead.remove(from)
+                {
+                    self.dead.insert(to.clone(), game);
+                }
+                Screen::List
+            }
+            WorkEnd::Finished(WorkResult::Removed) => Screen::List,
             end => Screen::WorkProblem(work.clone(), end),
         };
     }
@@ -564,6 +641,17 @@ impl PopupModel {
             Screen::Waiting(target, _) | Screen::Asking(target, _) | Screen::Problem(target, _) => {
                 Header::Target(target)
             }
+            Screen::Working(Work::Recover { .. }, Some(WorkStep::Manual(_))) => {
+                Header::Title(ui_text::RECOVER)
+            }
+            Screen::Working(Work::Recover { .. } | Work::Check(..), _)
+            | Screen::Working(
+                _,
+                Some(
+                    WorkStep::Reopening(_)
+                    | WorkStep::Save(SaveStep::ReadingFiles | SaveStep::Writing),
+                ),
+            ) => Header::Title(ui_text::SAVE_SESSION),
             Screen::Adding(_) | Screen::Working(Work::Add(_), _) => {
                 Header::Title(ui_text::ADD_ACCOUNT)
             }
@@ -571,6 +659,8 @@ impl PopupModel {
             Screen::Removing(_) => Header::Title(ui_text::REMOVE_ACCOUNT),
             Screen::WorkProblem(work, _) => Header::Title(match work {
                 Work::Add(_) => ui_text::ADD_ACCOUNT,
+                Work::Recover { .. } => ui_text::RECOVER,
+                Work::Check(..) => ui_text::SAVE_SESSION,
                 Work::Rename { .. } => ui_text::RENAME_ACCOUNT,
                 Work::Remove(_) => ui_text::REMOVE_ACCOUNT,
             }),
@@ -595,8 +685,17 @@ impl PopupModel {
             self.end_work(end);
             return;
         }
+        if let SwitchEvent::Expired(record) = event {
+            self.expired = Some(record);
+            return;
+        }
         if let SwitchEvent::WorkStep(step) = event {
             if let Screen::Working(_, now) = &mut self.screen {
+                if std::mem::discriminant(&step)
+                    != std::mem::discriminant(&now.unwrap_or(WorkStep::Unlock))
+                {
+                    self.focus = None;
+                }
                 *now = Some(step);
             }
             return;
@@ -611,7 +710,10 @@ impl PopupModel {
             SwitchEvent::Step(step) => Screen::Running(target, Some(step)),
             SwitchEvent::Wait(left) => Screen::Waiting(target, left),
             SwitchEvent::Ask(question) => Screen::Asking(target, question),
-            SwitchEvent::End(_) | SwitchEvent::WorkStep(_) | SwitchEvent::WorkEnd(_) => return,
+            SwitchEvent::Expired(_)
+            | SwitchEvent::End(_)
+            | SwitchEvent::WorkStep(_)
+            | SwitchEvent::WorkEnd(_) => return,
         };
         // A new look at the time keeps the focus. A new screen does not.
         if !(was_waiting && matches!(self.screen, Screen::Waiting(..))) {
@@ -627,6 +729,7 @@ impl PopupModel {
         self.screen = if ui_text::is_quiet_end(&end) {
             Screen::List
         } else if ui_text::is_good_end(&end) {
+            self.dead.remove(&target.account);
             Screen::Done(target)
         } else {
             Screen::Problem(target, end)
@@ -750,11 +853,11 @@ impl PopupModel {
             Screen::Problem(target, end) => Some(ui_text::problem(end, &target.account)),
             Screen::Removing(name) => Some(ui_text::remove_question(name)),
             Screen::WorkProblem(work, end) => Some(ui_text::work_problem(work, end)),
+            Screen::Working(work, step) => ui_text::saving(work, *step),
             Screen::Running(..)
             | Screen::Done(_)
             | Screen::Adding(_)
             | Screen::Renaming { .. }
-            | Screen::Working(..)
             | Screen::Saved(..) => None,
             Screen::List => match &self.accounts {
                 Accounts::Names(names) if names.is_empty() => Some(ui_text::no_accounts()),
@@ -795,9 +898,11 @@ impl PopupModel {
         } else if self.can_start()
             && let Accounts::Names(names) = &self.accounts
         {
-            for row in 0..names.len() {
+            for (row, name) in names.iter().enumerate() {
                 for game in [Game::Lol, Game::Valorant] {
-                    if self.checks.games.available(game) {
+                    if self.checks.games.available(game)
+                        && self.dead_game(name).is_none_or(|selected| selected == game)
+                    {
                         controls.push(Focus::Game(row, game));
                     }
                 }
@@ -826,7 +931,7 @@ impl PopupModel {
         };
         let next = controls[(at + 1) % controls.len()];
         let previous = controls[(at + last) % controls.len()];
-        self.focus = Some(match (controls[at], direction) {
+        let candidate = match (controls[at], direction) {
             (_, Move::Next) => next,
             (_, Move::Previous) => previous,
             (Focus::Game(row, Game::Lol), Move::Left) => Focus::Menu(row),
@@ -879,6 +984,17 @@ impl PopupModel {
             (Focus::Add | Focus::Settings | Focus::Quit, Move::Down) => Focus::Close,
             (_, Move::Down | Move::Right) => next,
             (_, Move::Up | Move::Left) => previous,
+        };
+        self.focus = Some(if controls.contains(&candidate) {
+            candidate
+        } else if let Focus::Game(row, _) = candidate {
+            controls
+                .iter()
+                .copied()
+                .find(|f| matches!(f,Focus::Game(i,_) if *i==row))
+                .unwrap_or(Focus::Menu(row))
+        } else {
+            controls[at]
         });
     }
 }
