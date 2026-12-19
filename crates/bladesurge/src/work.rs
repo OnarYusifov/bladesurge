@@ -25,20 +25,55 @@ use crate::vault_file::FileVaultStore;
 
 type RealVault = Vault<HelloKeySource, FileVaultStore>;
 
-/// The task keeps only the expected identity while the user signs in.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The task keeps only the expected identity while the user signs in. The
+/// debug text hides both values, because the events go into the log.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Expired {
     pub id: AccountId,
     pub expected: Arc<Puuid>,
 }
 
-/// Use this result for a retry that must not save a second time.
+impl fmt::Debug for Expired {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Expired(<hidden>)")
+    }
+}
+
+/// The result of the save in a [`Restart`]. A good save holds the name in the
+/// vault and what the save did. A failed save holds the reason.
+pub type SaveResult = Result<(HiddenName, SaveKind), SaveError>;
+
+/// Use this result for a retry that must not save a second time. The save and
+/// the restart of Riot Client have separate results.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Restart {
-    pub saved: bool,
+    pub save: SaveResult,
     pub game: Option<Game>,
     pub expected: Arc<Puuid>,
     pub result: Reopen,
+}
+
+impl Restart {
+    /// Tell if the save wrote the vault.
+    pub fn saved(&self) -> bool {
+        self.save.is_ok()
+    }
+
+    /// Tell if the save worked and Riot Client signed in again. This is the
+    /// good end of a recovery.
+    pub fn is_good(&self) -> bool {
+        self.saved() && self.result == Reopen::Started(SignInResult::SignedIn)
+    }
+
+    /// A restart result with a synthetic identity, for tests and previews.
+    pub fn synthetic(save: SaveResult, result: Reopen, game: Option<Game>) -> Self {
+        Self {
+            save,
+            game,
+            expected: Arc::new(Puuid::parse("synthetic-puuid").expect("a good PUUID")),
+            result,
+        }
+    }
 }
 
 /// One change of the account list.
@@ -88,11 +123,16 @@ pub enum WorkStep {
 
 impl WorkStep {
     /// Tell if the app must not quit in this step: Riot Client closes, or the
-    /// vault file changes. A quit at either gesture cancels the save.
+    /// session files or the vault file change. A quit at either gesture
+    /// cancels the save. The reopen is not critical: the vault is written and
+    /// closed before it starts.
     pub fn is_critical(self) -> bool {
         !matches!(
             self,
-            Self::Unlock | Self::Manual(_) | Self::Save(SaveStep::UnlockPrompt { .. })
+            Self::Unlock
+                | Self::Manual(_)
+                | Self::Reopening(_)
+                | Self::Save(SaveStep::UnlockPrompt { .. })
         )
     }
 }
@@ -188,7 +228,9 @@ fn save(
             || report.reopen != Reopen::Started(SignInResult::SignedIn))
     {
         return Ok(WorkResult::Restart(Restart {
-            saved: report.save.is_ok(),
+            save: report
+                .save
+                .map(|outcome| (HiddenName(outcome.name), outcome.kind)),
             expected: Arc::new(expected),
             game,
             result: report.reopen,
@@ -203,7 +245,7 @@ fn save(
 
 fn check_restart(previous: &Restart, step: &dyn Fn(WorkStep)) -> Result<WorkResult, WorkError> {
     let _one = single_instance::acquire(config::CHANGE_MUTEX_NAME).ok_or(WorkError::Busy)?;
-    step(WorkStep::Reopening(previous.saved));
+    step(WorkStep::Reopening(previous.saved()));
     let result = save_cmd::with_client(|deps| match previous.result {
         Reopen::Failed => match save_cmd::starter() {
             Some(starter) => reopen_client(deps, &starter, previous.game, &previous.expected),
@@ -307,8 +349,95 @@ mod tests {
             (WorkStep::Save(SaveStep::Writing), true),
             (WorkStep::Unlock, false),
             (WorkStep::Write, true),
+            (WorkStep::Reopening(true), false),
+            (WorkStep::Reopening(false), false),
         ] {
             assert_eq!(step.is_critical(), critical, "{step:?}");
         }
+    }
+
+    #[test]
+    fn the_app_can_quit_while_the_user_signs_in() {
+        let left = std::time::Duration::from_secs(5);
+        for step in [
+            ManualStep::SignIn(left),
+            ManualStep::SecondFactor(left),
+            ManualStep::Notice(left),
+        ] {
+            assert!(!WorkStep::Manual(step).is_critical(), "{step:?}");
+        }
+    }
+
+    #[test]
+    fn the_quit_gate_opens_at_the_reopen() {
+        use crate::popup_model::SwitchEvent;
+        use crate::switch_task::{QuitGate, start_work};
+        use futures::StreamExt;
+        use futures::channel::mpsc::unbounded;
+        use futures::executor::block_on;
+        let (sender, mut events) = unbounded();
+        let gate = Arc::new(QuitGate::default());
+        let inner = Arc::clone(&gate);
+        let work = Work::Remove("Main#EUW".to_owned());
+        start_work(work, gate, sender, move |_, step| {
+            step(WorkStep::Save(SaveStep::Writing));
+            assert!(!inner.try_quit(), "the vault changes");
+            step(WorkStep::Reopening(true));
+            assert!(inner.try_quit(), "the vault is closed");
+            Ok(WorkResult::Removed)
+        });
+        let mut last = None;
+        while let Some(event) = block_on(events.next()) {
+            let is_end = matches!(event, SwitchEvent::WorkEnd(_));
+            last = Some(event);
+            if is_end {
+                break;
+            }
+        }
+        assert_eq!(
+            last,
+            Some(SwitchEvent::WorkEnd(crate::popup_model::WorkEnd::Finished(
+                WorkResult::Removed
+            )))
+        );
+    }
+
+    #[test]
+    fn the_debug_text_of_a_restart_has_no_name_and_no_identity() {
+        let restart = Restart::synthetic(
+            Ok((HiddenName("Main#EUW".to_owned()), SaveKind::Replaced)),
+            Reopen::Started(SignInResult::SignedIn),
+            Some(Game::Valorant),
+        );
+        let text = format!("{restart:?}");
+        assert!(!text.contains("Main#EUW"), "{text}");
+        assert!(!text.contains("synthetic-puuid"), "{text}");
+        let record = Expired {
+            id: AccountId::from_bytes([7; 16]),
+            expected: Arc::clone(&restart.expected),
+        };
+        assert_eq!(format!("{record:?}"), "Expired(<hidden>)");
+    }
+
+    #[test]
+    fn a_restart_keeps_the_reason_of_a_failed_save() {
+        let failed = Restart::synthetic(
+            Err(SaveError::SessionNotRenewed),
+            Reopen::Started(SignInResult::DeadSession),
+            Some(Game::Lol),
+        );
+        assert!(!failed.saved() && !failed.is_good());
+        assert_eq!(failed.save, Err(SaveError::SessionNotRenewed));
+        let good = Restart::synthetic(
+            Ok((HiddenName("Main#EUW".to_owned()), SaveKind::Added)),
+            Reopen::Started(SignInResult::SignedIn),
+            None,
+        );
+        assert!(good.saved() && good.is_good());
+        let not_open = Restart {
+            result: Reopen::Failed,
+            ..good
+        };
+        assert!(not_open.saved() && !not_open.is_good());
     }
 }

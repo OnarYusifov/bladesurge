@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use bladesurge_core::riot::launch::ManualStep;
 use bladesurge_core::riot::prompts::SwitchPrompts;
 use bladesurge_core::riot::switch::{SwitchObserver, SwitchOutcome};
 use futures::StreamExt;
@@ -71,6 +72,23 @@ pub struct AppState {
     icon_rect: Option<tray_icon::Rect>,
     /// The number of the last good result. An old timer closes nothing.
     results: u64,
+    manual_log: ManualLog,
+}
+
+/// Decides which events go into the log. The wait for a sign-in sends one
+/// event each second, so only a new kind of that step is logged.
+#[derive(Debug, Default)]
+struct ManualLog(Option<std::mem::Discriminant<ManualStep>>);
+
+impl ManualLog {
+    fn should_log(&mut self, event: &SwitchEvent) -> bool {
+        let SwitchEvent::WorkStep(WorkStep::Manual(step)) = event else {
+            self.0 = None;
+            return true;
+        };
+        let kind = std::mem::discriminant(step);
+        self.0.replace(kind) != Some(kind)
+    }
 }
 
 impl AppState {
@@ -91,6 +109,7 @@ impl AppState {
             pressed_at: None,
             icon_rect: None,
             results: 0,
+            manual_log: ManualLog::default(),
         }
     }
 
@@ -357,7 +376,17 @@ fn use_events(mut events: mpsc::UnboundedReceiver<SwitchEvent>, cx: &mut App) {
 
 fn use_event(event: SwitchEvent, cx: &mut App) {
     // The log gets the kind of the event and no account name.
-    log(&format!("switch: {event:?}"));
+    let state = cx.global_mut::<AppState>();
+    if state.manual_log.should_log(&event) {
+        log(&format!("switch: {event:?}"));
+    }
+    if state.model.answers_yes(&event) {
+        log("switch: the dead row answers yes");
+        if let Some(task) = &state.task {
+            task.confirm();
+        }
+        return;
+    }
     let is_work_end = matches!(event, SwitchEvent::WorkEnd(_));
     let is_end = is_work_end || matches!(event, SwitchEvent::End(_));
     let state = cx.global_mut::<AppState>();
@@ -803,5 +832,25 @@ mod tests {
         let base = Instant::now();
         assert!(!should_open(None, Some(base), ms(base, 100)));
         assert!(should_open(None, Some(base), ms(base, 2000)));
+    }
+
+    #[test]
+    fn the_log_gets_a_manual_step_only_when_its_kind_changes() {
+        use bladesurge_core::riot::launch::ManualStep;
+        let step = |step| SwitchEvent::WorkStep(WorkStep::Manual(step));
+        let second = |seconds| Duration::from_secs(seconds);
+        let mut log = ManualLog::default();
+        assert!(log.should_log(&step(ManualStep::SignIn(second(60)))));
+        for left in (50..60).rev() {
+            assert!(!log.should_log(&step(ManualStep::SignIn(second(left)))));
+        }
+        assert!(log.should_log(&step(ManualStep::SecondFactor(second(40)))));
+        assert!(!log.should_log(&step(ManualStep::SecondFactor(second(39)))));
+        assert!(log.should_log(&step(ManualStep::SignIn(second(38)))));
+        assert!(log.should_log(&step(ManualStep::Notice(second(10)))));
+        assert!(!log.should_log(&step(ManualStep::Notice(second(9)))));
+        // Another event is always logged, and it ends the run of one kind.
+        assert!(log.should_log(&SwitchEvent::WorkStep(WorkStep::Unlock)));
+        assert!(log.should_log(&step(ManualStep::Notice(second(8)))));
     }
 }
