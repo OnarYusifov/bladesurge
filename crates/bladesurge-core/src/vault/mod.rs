@@ -157,14 +157,16 @@ impl<K: KeySource, S: VaultStore> Vault<K, S> {
     /// call. It replaces an old vault file, so call it only when the old
     /// vault is lost (the key does not exist) or when the user agrees.
     pub fn create(&self) -> Result<(), VaultError> {
+        let bytes = self.empty_file()?;
+        self.store.write(&bytes)?;
+        Ok(())
+    }
+
+    fn empty_file(&self) -> Result<Zeroizing<Vec<u8>>, VaultError> {
         let mut challenge = [0_u8; CHALLENGE_LEN];
         getrandom::fill(&mut challenge).map_err(|_| VaultError::Random)?;
         let key = self.keys.derive_key(&challenge)?;
-        self.save(UnlockedVault {
-            challenge,
-            key,
-            entries: Vec::new(),
-        })
+        format::encode(&challenge, &key, &[], &[])
     }
 
     /// Open the vault. It uses one key call.
@@ -174,8 +176,24 @@ impl<K: KeySource, S: VaultStore> Vault<K, S> {
     /// index passes the structure check and fails at the decryption, after the
     /// gesture.
     pub fn unlock(&self) -> Result<UnlockedVault, VaultError> {
+        self.unlock_file(Zeroizing::new(
+            self.store.read()?.ok_or(VaultError::NoVault)?,
+        ))
+    }
+
+    /// Check both gestures without writing an empty vault. Only a complete
+    /// first save creates the file. The first key drops before the next prompt.
+    pub(crate) fn prepare_first_save(
+        &self,
+        before_unlock: impl FnOnce(),
+    ) -> Result<UnlockedVault, VaultError> {
+        let bytes = self.empty_file()?;
+        before_unlock();
+        self.unlock_file(bytes)
+    }
+
+    fn unlock_file(&self, mut bytes: Zeroizing<Vec<u8>>) -> Result<UnlockedVault, VaultError> {
         // The file buffer is decrypted in place, so it holds plain text.
-        let mut bytes = Zeroizing::new(self.store.read()?.ok_or(VaultError::NoVault)?);
         let layout = format::parse(&bytes)?;
         let index = format::decode_index(&bytes, &layout)?;
         let key = self.keys.derive_key(&layout.challenge)?;

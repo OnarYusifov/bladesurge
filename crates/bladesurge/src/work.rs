@@ -54,15 +54,12 @@ pub enum WorkStep {
 
 impl WorkStep {
     /// Tell if the app must not quit in this step: Riot Client closes, or the
-    /// vault file changes. A quit at a gesture is the same as a cancel. The
-    /// first gesture of two is different: the save makes the vault file
-    /// directly after it, with no other step.
+    /// vault file changes. A quit at either gesture cancels the save.
     pub fn is_critical(self) -> bool {
-        match self {
-            Self::Unlock => false,
-            Self::Save(SaveStep::UnlockPrompt { prompt, of }) => prompt < of,
-            _ => true,
-        }
+        !matches!(
+            self,
+            Self::Unlock | Self::Save(SaveStep::UnlockPrompt { .. })
+        )
     }
 }
 
@@ -184,10 +181,9 @@ mod tests {
                 WorkStep::Save(SaveStep::UnlockPrompt { prompt: 1, of: 1 }),
                 false,
             ),
-            // The first save makes the vault file after the first gesture.
             (
                 WorkStep::Save(SaveStep::UnlockPrompt { prompt: 1, of: 2 }),
-                true,
+                false,
             ),
             (
                 WorkStep::Save(SaveStep::UnlockPrompt { prompt: 2, of: 2 }),

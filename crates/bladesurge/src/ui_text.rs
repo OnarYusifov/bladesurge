@@ -284,9 +284,9 @@ pub fn work_step(step: Option<WorkStep>) -> String {
 pub fn save_step_number(step: Option<WorkStep>) -> usize {
     match step {
         Some(WorkStep::Save(step)) => match step {
-            SaveStep::ClosingClient | SaveStep::WaitingForExit => 1,
-            SaveStep::ReadingFiles => 2,
-            SaveStep::UnlockPrompt { .. } => 3,
+            SaveStep::UnlockPrompt { .. } => 1,
+            SaveStep::ClosingClient | SaveStep::WaitingForExit => 2,
+            SaveStep::ReadingFiles => 3,
             SaveStep::Writing => STEP_COUNT,
         },
         _ => 0,

@@ -214,11 +214,11 @@ fn the_steps_are_shown_in_order() {
     assert_eq!(
         *world.observer.0.borrow(),
         [
+            SaveStep::UnlockPrompt { prompt: 1, of: 2 },
+            SaveStep::UnlockPrompt { prompt: 2, of: 2 },
             SaveStep::ClosingClient,
             SaveStep::WaitingForExit,
             SaveStep::ReadingFiles,
-            SaveStep::UnlockPrompt { prompt: 1, of: 2 },
-            SaveStep::UnlockPrompt { prompt: 2, of: 2 },
             SaveStep::Writing,
         ]
     );
@@ -278,7 +278,7 @@ fn a_new_account_with_a_used_name_gives_name_in_use() {
 }
 
 #[test]
-fn no_session_in_the_file_gives_the_error_and_no_gesture() {
+fn no_session_after_the_close_keeps_the_old_vault() {
     for content in [
         "rso-authenticator:\n  tdid:\n    value: \"synthetic-device\"\n",
         "",
@@ -294,7 +294,7 @@ fn no_session_in_the_file_gives_the_error_and_no_gesture() {
         let before = vault_bytes(&vault);
         assert_eq!(world.save(&vault, NAME), Err(SaveError::NoSessionInFile));
         assert_eq!(vault_bytes(&vault), before);
-        assert_eq!(key_calls(&vault), 0);
+        assert_eq!(key_calls(&vault), 1);
     }
 }
 
@@ -406,7 +406,7 @@ fn a_session_of_another_account_after_the_close_is_not_saved() {
         Err(SaveError::SessionOfOtherAccount)
     );
     assert_eq!(world.quits(), 1);
-    assert_eq!(key_calls(&vault), 0);
+    assert_eq!(key_calls(&vault), 1);
     assert_eq!(vault_bytes(&vault), before);
 }
 
@@ -515,7 +515,7 @@ fn a_client_that_stays_gives_the_error_without_real_waiting() {
     assert!(started.elapsed() < Duration::from_secs(1));
     assert_eq!(world.clock.slept(), world.config.exit_wait);
     assert_eq!(world.quits(), 1, "one quit and no forced stop");
-    assert_eq!(key_calls(&vault), 0);
+    assert_eq!(key_calls(&vault), 1);
     assert_eq!(vault_bytes(&vault), before);
 }
 
@@ -528,16 +528,18 @@ fn a_cancelled_gesture_gives_the_cancel_error() {
     assert_eq!(world.save(&vault, NAME), Err(SaveError::Cancelled));
     assert_eq!(vault_bytes(&vault), before);
 
+    assert_eq!(world.quits(), 0);
     // A first save that is cancelled makes no vault file.
     let world = World::new();
     let vault = no_vault();
     vault.keys().error.set(Some(KeySourceError::Cancelled));
     assert_eq!(world.save(&vault, NAME), Err(SaveError::Cancelled));
     assert_eq!(vault_bytes(&vault), None);
+    assert_eq!(world.quits(), 0);
 }
 
 #[test]
-fn the_limits_give_an_error_before_the_unlock() {
+fn the_limits_stop_the_write() {
     let mut world = World::new();
     world.config.max_files = 1;
     let vault = vault_with(OTHER_PUUID, "Other#EUW");
@@ -546,7 +548,7 @@ fn the_limits_give_an_error_before_the_unlock() {
         world.save(&vault, NAME),
         Err(SaveError::Files(FilesError::TooManyFiles))
     );
-    assert_eq!(key_calls(&vault), 0);
+    assert_eq!(key_calls(&vault), 1);
     assert_eq!(vault_bytes(&vault), before);
 
     let mut world = World::new();
@@ -557,12 +559,12 @@ fn the_limits_give_an_error_before_the_unlock() {
         world.save(&vault, NAME),
         Err(SaveError::Files(FilesError::TooLarge))
     );
-    assert_eq!(key_calls(&vault), 0);
+    assert_eq!(key_calls(&vault), 2);
     assert_eq!(vault_bytes(&vault), None);
 }
 
 #[test]
-fn a_file_that_stays_locked_gives_a_files_error_before_the_unlock() {
+fn a_file_that_stays_locked_stops_the_write() {
     let world = World::new();
     world
         .files
@@ -576,7 +578,7 @@ fn a_file_that_stays_locked_gives_a_files_error_before_the_unlock() {
             ..
         }))
     ));
-    assert_eq!(key_calls(&vault), 0);
+    assert_eq!(key_calls(&vault), 2);
 }
 
 #[test]
@@ -678,7 +680,7 @@ fn a_quit_without_an_answer_and_a_client_that_stays_is_not_confirmed() {
         assert_eq!(world.save(&vault, NAME), Err(SaveError::QuitNotConfirmed));
         assert_eq!(world.clock.slept(), world.config.exit_wait, "the wait ran");
         assert_eq!(world.quits(), 1, "one quit and no forced stop");
-        assert_eq!(key_calls(&vault), 0, "no gesture");
+        assert_eq!(key_calls(&vault), 1);
         assert_eq!(vault_bytes(&vault), before);
     }
 }
@@ -695,7 +697,7 @@ fn a_quit_without_an_answer_and_a_lockfile_that_stays_is_not_confirmed() {
         let vault = vault_with(OTHER_PUUID, "Other#EUW");
         let before = vault_bytes(&vault);
         assert_eq!(world.save(&vault, NAME), Err(SaveError::QuitNotConfirmed));
-        assert_eq!(key_calls(&vault), 0, "no gesture");
+        assert_eq!(key_calls(&vault), 1);
         assert_eq!(vault_bytes(&vault), before);
         assert_eq!(world.files.reads(), 0, "no file read");
     }
@@ -720,9 +722,9 @@ fn a_quit_with_another_error_stops_at_once_without_a_wait() {
         let before = vault_bytes(&vault);
         assert_eq!(world.save(&vault, NAME), Err(SaveError::Api(error)));
         assert_eq!(world.clock.sleeps(), 0, "no wait: {kind:?}");
-        // Two looks before the quit, and no look after it.
-        assert_eq!(world.processes.calls(), 2, "no wait: {kind:?}");
-        assert_eq!(key_calls(&vault), 0);
+        // Check the processes twice on each side of the gesture.
+        assert_eq!(world.processes.calls(), 4, "no wait: {kind:?}");
+        assert_eq!(key_calls(&vault), 1);
         assert_eq!(vault_bytes(&vault), before);
     }
 }
@@ -810,7 +812,7 @@ fn a_vault_that_appears_during_the_save_is_not_replaced() {
         Err(SaveError::VaultChanged)
     );
     assert_eq!(shared.borrow().as_deref(), Some(appeared.as_slice()));
-    assert_eq!(vault.keys().calls.get(), 0, "no gesture");
+    assert_eq!(vault.keys().calls.get(), 2);
 }
 
 #[test]
@@ -879,4 +881,70 @@ fn the_messages_are_short_sentences() {
         SaveError::GameOpen.to_string(),
         "A game is open. Close the game. Then save the account again."
     );
+}
+
+struct DuringGesture<F: Fn(u8)>(F);
+impl<F: Fn(u8)> SaveObserver for DuringGesture<F> {
+    fn step(&self, step: SaveStep) {
+        if let SaveStep::UnlockPrompt { prompt, .. } = step {
+            (self.0)(prompt);
+        }
+    }
+}
+
+#[test]
+fn the_second_gesture_can_cancel_without_an_empty_file_or_a_close() {
+    let world = World::new();
+    let vault = no_vault();
+    let observer = DuringGesture(|prompt| {
+        if prompt == 2 {
+            vault.keys().error.set(Some(KeySourceError::Cancelled));
+        }
+    });
+    let deps = SaveDeps {
+        observer: &observer,
+        ..world.deps()
+    };
+    assert_eq!(save_active(&deps, &vault, NAME), Err(SaveError::Cancelled));
+    assert_eq!(world.quits(), 0);
+    assert_eq!(key_calls(&vault), 2);
+    assert!(vault_bytes(&vault).is_none());
+}
+
+#[test]
+fn an_account_change_during_the_gesture_cancels_the_close() {
+    let world = World::new();
+    let vault = vault_with(PUUID, NAME);
+    let before = vault_bytes(&vault);
+    let observer = DuringGesture(|_| *world.script.puuid.borrow_mut() = OTHER_PUUID.to_owned());
+    let deps = SaveDeps {
+        observer: &observer,
+        ..world.deps()
+    };
+    assert_eq!(
+        save_active(&deps, &vault, NAME),
+        Err(SaveError::SessionOfOtherAccount)
+    );
+    assert_eq!(world.quits(), 0);
+    assert_eq!(vault_bytes(&vault), before);
+}
+
+#[test]
+fn play_that_starts_during_the_gesture_cancels_the_close() {
+    for (process, why) in [
+        ("LeagueClientUx.exe", SaveError::LolClientOpen),
+        ("VALORANT-Win64-Shipping.exe", SaveError::GameOpen),
+    ] {
+        let world = World::new();
+        let vault = vault_with(PUUID, NAME);
+        let before = vault_bytes(&vault);
+        let observer = DuringGesture(|_| world.add_process(99, process));
+        let deps = SaveDeps {
+            observer: &observer,
+            ..world.deps()
+        };
+        assert_eq!(save_active(&deps, &vault, NAME), Err(why));
+        assert_eq!(world.quits(), 0);
+        assert_eq!(vault_bytes(&vault), before);
+    }
 }
