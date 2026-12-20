@@ -3,6 +3,7 @@ name = "bladesurge-core"
 description = "The logic of Bladesurge. It has no UI and no Windows calls."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lints]
