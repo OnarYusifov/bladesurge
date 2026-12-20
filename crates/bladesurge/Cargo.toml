@@ -3,6 +3,7 @@ name = "bladesurge"
 description = "The tray app of Bladesurge"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]
