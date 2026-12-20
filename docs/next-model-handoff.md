@@ -85,7 +85,7 @@ Use the current session's instructions for delegation.
 - Reset the vault only after an explanation and explicit confirmation. No password fallback or backup/export feature.
 - Uninstall asks whether to keep local data, with Keep selected.
 - Use NSIS, self_update and signed archives. Onar holds the private key and an encrypted offline backup.
-- Use a public releases-only repository; keep source and Figma private.
+- The source is public and the downloads go in this repo (#49). Keep Figma private.
 - Install updates only when no game, LoL client or account operation is active.
 - Restore the previous app after a failed startup check, only with compatible data formats.
 - Use one update channel, starting at 0.1.0. Version 1.0.0 follows successful acceptance and friends' testing.

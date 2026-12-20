@@ -15,7 +15,7 @@ Bladesurge is a small tray app for Windows. It switches the Riot account in Riot
 
 | Topic | Decision | Issue |
 |---|---|---|
-| Users | First distribute to friends on Windows 11 x64. Keep the source private | #27, #30 |
+| Users | First distribute to friends on Windows 11 x64. The source is public | #27, #30, #49 |
 | Stack | Rust with GPUI. The tray icon comes from the `tray-icon` crate. The spike of #4 proved that they work together | #4 |
 | Sign-in | The app restores a saved session. It never stores and never types a password | #3 |
 | Vault | The sessions are encrypted with AES-256-GCM. Only a Windows Hello gesture gives the key (`KeyCredentialManager`). The design is in `docs/vault.md` | #5 |

@@ -49,7 +49,7 @@ The table records the final choices. Later answers replace earlier proposals.
 | 3 B | Check, download and install updates automatically when idle |
 | 4 and 5 A | Auto capture has a setting, off by default. When enabled, show a restart notice and a defer action |
 | 6 A | Generate names such as `Account 1`; users can rename them |
-| 7 A | Use a public releases-only repository. Keep source private |
+| 7 A | Use a public releases-only repository. Keep source private. Replaced on 2026-12-20: the source is public and the downloads go in this repo. See #49 |
 | 8 A | Support Windows 11 on Intel/AMD 64-bit PCs first |
 | 9 A | No paid Windows publisher signing for the friends-only release |
 | 10 A | Put Settings inside the tray popup |
@@ -378,7 +378,7 @@ Record unresolved policy or licensing findings for Onar; do not silently waive t
 
 Update README, setup instructions, recovery help, the privacy notice and changelog.
 Provide a support route and explain which reports are safe to share.
-Create the releases-only repository and GlitchTip project during implementation, not during this planning run.
+Create the GlitchTip project during implementation, not during this planning run. The downloads go in this repo (#49), so no releases-only repository is necessary.
 Onar supplies service consent and the production key outside the agent context.
 No paid service is necessary for the agreed first distribution.
 
@@ -454,7 +454,7 @@ An unknown result is not a pass.
 5. The privacy, licence and Riot compatibility reviews have no unresolved release blocker.
 6. The complete acceptance matrix passes on a second PC.
 7. Onar reviews the exact installer, update archive, hashes and release notes.
-8. Onar publishes `0.1.0` to the releases-only repository and shares it with friends.
+8. Onar publishes `0.1.0` as a release in this repo (#49) and shares it with friends.
 9. Friends' feedback and complete acceptance support the later `1.0.0` decision.
 
 The goal of this planning run ends with a complete, reviewable plan and handoff.
