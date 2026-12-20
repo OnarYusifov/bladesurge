@@ -358,7 +358,7 @@ Never attach a vault, Riot session file or Windows Hello data to a support repor
 
 ## 14. Release tooling and compatibility review: #39
 
-Keep local builds and checks. No CI or automatic publication is added.
+Keep local builds and checks. GitHub Actions runs the checks only (#52). No automatic publication is added.
 Onar reviews and publishes each release.
 Scripts may prepare and verify assets, but agents must not publish them.
 

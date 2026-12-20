@@ -20,7 +20,7 @@ Onar set the split of the work: Onar explains (10 percent), the agents do the wo
 - **Live accounts.** Do not stop Riot Client or a game, and do not switch the account, without an approval of Onar in the session.
 - **Cryptography.** Use reviewed packages and the Windows APIs. Do not write a cipher or a key derivation.
 - **Never:** push to `main`, merge a PR, force-push, publish a release, spend credits on a paid service, or add a secret to the repo.
-- **No CI.** Run the format check, the build, the tests and the lint on the PC before each PR. Write the results in the PR.
+- **Checks.** Run the format check, the build, the tests and the lint on the PC before each PR. Write the results in the PR. GitHub Actions runs the same checks on the PR (#52). Do not change the workflow file without an issue.
 - **Text.** All text in ASD-STE100, also the UI text.
 
 ## Workflow rules

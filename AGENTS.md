@@ -25,7 +25,7 @@ Bladesurge is a small tray app for Windows. It switches the Riot account in Riot
 | Dead session | Sign in by hand. Unlock before the close, save immediately and reopen Riot Client. Explain the restart | #15, #30 |
 | LoL settings | One shared set of the settings files stays read-only. A toggle in the tray unlocks it, until League of Legends closes | #14 |
 | Design | Minimal and clean. No eyebrow text. Dark only, a dense monochrome command panel, game icons on the buttons | #11 |
-| Delivery | One PR for each issue, rebase merge only. No CI | #1 |
+| Delivery | One PR for each issue, rebase merge only. GitHub Actions runs the checks. There is no automatic release | #1, #52 |
 | Distribution plan | The approved choices and the remaining work are in `docs/distribution-plan.md`. The next-model entry is `docs/next-model-handoff.md` | #30 |
 
 ## When to stop and when to choose

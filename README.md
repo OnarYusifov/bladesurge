@@ -1,5 +1,7 @@
 # Bladesurge
 
+[![CI](https://github.com/OnarYusifov/bladesurge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/OnarYusifov/bladesurge/actions/workflows/ci.yml)
+
 Bladesurge is a small tray app for Windows that switches the Riot account in Riot Client. You select an account and a game. Bladesurge closes Riot Client, restores the saved session of that account and opens Riot Client at the game.
 
 It saves sessions in an encrypted vault that only Windows Hello can open. It does not save passwords.
@@ -69,6 +71,8 @@ You need the Rust toolchain. The file `rust-toolchain.toml` selects the version.
 | Check the format | `cargo fmt --check` |
 | Lint | `cargo clippy --all-targets -- -D warnings` |
 | Run the app | `cargo run -p bladesurge` |
+
+GitHub Actions runs the format check, the lint, the build and the tests on each PR and on each push to `main`. The badge at the top shows the result for `main`.
 
 ## Status
 

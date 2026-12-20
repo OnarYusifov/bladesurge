@@ -92,7 +92,7 @@ Use the current session's instructions for delegation.
 - Use GlitchTip's free hosted plan for optional reports. Sentry's hosted service was not selected.
 - A Sentry-compatible Rust SDK may send limited reports to GlitchTip. Prove compatibility and filtering first.
 - No dumps, attachments, session data, account details or raw error text go into reports.
-- No paid publisher signing for the friends-only release. No CI or automatic release publication.
+- No paid publisher signing for the friends-only release. GitHub Actions runs the checks only (#52). No automatic release publication.
 
 ## Issue map
 

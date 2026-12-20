@@ -3,6 +3,19 @@
 Each decision has a date, a reason and an issue number.
 Onar can change the defaults.
 
+## CI checks (2026-12-20, #52)
+
+Onar decided that GitHub Actions runs the checks, and that the README shows a CI badge.
+This replaces "No CI/CD" from 2026-12-06 and "No CI" from 2026-12-17.
+
+| Topic | Decision | Reason and issue |
+|---|---|---|
+| CI | GitHub Actions runs the format check, the lint, the build and the tests on each PR and on each push to `main` | The source is public. A visitor can see that the checks pass. #52 |
+| Runner | A Windows runner of GitHub | Bladesurge builds only on Windows. A public repo uses the runners free of charge. #52 |
+| Local checks | The agent runs the checks on the PC before each PR, as before | The CI run is a second check, not a replacement. #52 |
+| Release | No automatic release. The workflow does not build an installer, does not sign and does not publish | Onar reviews and publishes each release. #39, #52 |
+| Workflow safety | Read permission only, no secrets, each action pinned to a commit ID | A changed action must not get access to the repo. #52 |
+
 ## Public source (2026-12-20, #49)
 
 Onar decided to make the source public, after a check of the Riot rules and of the repo.
@@ -89,7 +102,7 @@ See #31 for the new drawings and their review status.
 | Local diagnostics | Bounded local error logs and inspectable export | Help users report faults without session files. #38 |
 | Remote diagnostics | Optional hosted GlitchTip, free plan only; off by default | Onar selected an alternative to Sentry's hosted service. #38 |
 | Report content | Limited events only; no dumps, account details or session data | Reports must not expose secrets. Verify the actual payload. #38 |
-| Delivery | Local checks, one PR per issue, Onar merges and publishes. No CI | Preserve the working agreement. #1, #39 |
+| Delivery | Local checks, one PR per issue, Onar merges and publishes. No CI. "No CI" was replaced on 2026-12-20, see #52 | Preserve the working agreement. #1, #39 |
 
 The report fields and the update helper still need review before production use.
 
@@ -122,7 +135,7 @@ The report fields and the update helper still need review before production use.
 | Repo | `OnarYusifov/bladesurge`, private, the branch `main` | The same setup as `valstats`. |
 | Delivery | One PR for each issue, rebase merge only, Conventional Commits | The same as `valstats`. |
 | Language | English only. All text in ASD-STE100, also the UI text | The same as `valstats`. |
-| CI/CD | No CI/CD in the repo. The checks run on the PC of Onar | The same as `valstats`. One user, one PC. |
+| CI/CD | No CI/CD in the repo. The checks run on the PC of Onar. Replaced on 2026-12-20, see #52 | The same as `valstats`. One user, one PC. |
 | Attribution | No Claude attribution in commits and PRs | The same as `valstats`. |
 
 ## Onar decided (2026-12-06, the second interview)
