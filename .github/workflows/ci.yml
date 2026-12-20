@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to a PR cancels the older runs of that PR.
+# A run on main always finishes, so each commit on main gets a result.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  checks:
+    # Bladesurge is a Windows app. It does not build on Linux or macOS.
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # rust-toolchain.toml selects the version and the components.
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup show
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Check the format
+        run: cargo fmt --check
+
+      - name: Lint
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Build
+        run: cargo build --locked
+
+      # Some tests start a copy of cmd.exe from the temp folder, with "/" in the path.
+      # cmd.exe reads "/R", "/K" and "/C" in that path as options. The default temp
+      # folder of the runner is below "RUNNER~1", so those tests fail there (#54).
+      - name: Run the tests
+        run: cargo test --locked
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}

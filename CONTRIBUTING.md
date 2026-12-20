@@ -44,7 +44,7 @@ An issue is triaged when it has **one label from each required group** and a mil
 
 Labels to close an issue without the work: `duplicate`, `invalid`, `question`, `wontfix`.
 
-The labels are data in [`.github/labels.yml`](.github/labels.yml). To change a label, change that file in a PR and apply it with `gh label create <name> --color <hex> --description "<text>" --force`. There is no workflow: Onar decided that the repo has no CI/CD (#1).
+The labels are data in [`.github/labels.yml`](.github/labels.yml). To change a label, change that file in a PR and apply it with `gh label create <name> --color <hex> --description "<text>" --force`. There is no workflow for the labels. The only workflow in the repo is the CI workflow, which runs the checks (#52).
 
 ## Milestones
 
@@ -64,7 +64,7 @@ The milestones have no due dates.
 2. Add `status: in-progress`.
 3. Make a branch from `main`: `<type>/<issue number>-<short-name>`. Example: `feat/10-switch`.
 4. Make small commits (see below).
-5. Run the checks on your PC. The repo has no CI/CD. The commands are in the Commands table of [`AGENTS.md`](AGENTS.md).
+5. Run the checks on your PC. The commands are in the Commands table of [`AGENTS.md`](AGENTS.md). GitHub Actions runs the same checks on the PR (#52). The repo has no automatic release.
 6. Push the branch and open a PR into `main` with the template. Write `Closes #<issue number>` and the results of the checks in the PR body.
 7. Onar reviews the PR and merges it.
 
