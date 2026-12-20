@@ -3,6 +3,21 @@
 Each decision has a date, a reason and an issue number.
 Onar can change the defaults.
 
+## Public source (2026-12-20, #49)
+
+Onar decided to make the source public, after a check of the Riot rules and of the repo.
+This replaces "Keep source private" from 2026-12-17.
+
+| Topic | Decision | Reason and issue |
+|---|---|---|
+| Source | The source is public | The repo shows the work on the GitHub profile of Onar. The source has no secret. #49 |
+| Downloads | The downloads for friends go in this repo. There is no releases-only repository | A separate repository was necessary only to hide the source. #49, #39 |
+| Licence | MIT | The same licence as the other public projects of Onar. #49, #50 |
+| Riot notice | The README says that Riot did not approve Bladesurge and that the user accepts the risk | No Riot rule permits or prohibits an account switcher. #49 |
+| Installer and downloads | No public installer or download before the Riot review of the distribution plan is complete | The risk is in the use and the distribution, not in the source. #49 |
+| Figma | The Figma file stays private: only invited persons can open it | The docs contain the link, and the file holds Riot artwork. #49 |
+| PR for the README | The agent of the 2026-12-20 session merges it after the checks pass | Onar asked the agent to merge. #50 |
+
 ## PR review (2026-12-19, #32)
 
 Onar authorized the agent in this session to review and rebase merge each new PR after the required checks pass.
@@ -48,7 +63,7 @@ See #31 for the new drawings and their review status.
 |---|---|---|
 | First users | A small group of friends first; Windows 11 x64 | Prove the app on other PCs before wider distribution. #27, #40 |
 | Installation | An NSIS installer for the current Windows user | No administrator rights or developer tools. #35, #36 |
-| Source and downloads | Keep source private. Use a public releases-only repository | Friends need downloads without source access. #39 |
+| Source and downloads | Keep source private. Use a public releases-only repository. Replaced on 2026-12-20, see #49 | Friends need downloads without source access. #39 |
 | Publisher signing | No paid Windows publisher signing for the friends release | Keep this release free. Test Windows warnings. #36, #40 |
 | Recovery | Save immediately and reopen Riot Client. Explain the restart | Protect the renewed session before a later manual account change. #15 |
 | Unlock order | Windows Hello before the close for capture and recovery | Cancellation then leaves the client open. Bound and erase the key. #15, #33 |
