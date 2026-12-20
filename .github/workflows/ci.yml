@@ -45,5 +45,11 @@ jobs:
       - name: Build
         run: cargo build --locked
 
+      # Some tests start a copy of cmd.exe from the temp folder, with "/" in the path.
+      # cmd.exe reads "/R", "/K" and "/C" in that path as options. The default temp
+      # folder of the runner is below "RUNNER~1", so those tests fail there (#54).
       - name: Run the tests
         run: cargo test --locked
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
